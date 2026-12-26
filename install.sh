@@ -26,7 +26,9 @@
 # script in vendor/ (a release bundle, or downloaded by hand) are used
 # instead of the network, and checked the same way.
 #
-# Usage: ./install.sh [--as-default] [--copy] [--prebuilt] [--bin-dir DIR] [--dry-run]
+# Usage: ./install.sh [--as-default | --isolated] [--copy] [--prebuilt] [--bin-dir DIR] [--dry-run]
+#        ./install.sh --wizard [--copy] [--prebuilt] [--bin-dir DIR] [--dry-run]
+#        ./install.sh --check [--as-default] [--bin-dir DIR]
 #        ./install.sh --uninstall [--as-default] [--bin-dir DIR] [--dry-run]
 #
 # The script is plain POSIX sh so it runs on Linux, macOS, WSL and the BSDs.
@@ -45,8 +47,11 @@ CONFIG_HOME=${XDG_CONFIG_HOME:-$HOME/.config}
 BIN_DIR=$HOME/.local/bin
 APP=rustim            # the NVIM_APPNAME; also the config folder name
 AS_DEFAULT=0          # 1: also become ~/.config/nvim (with backup)
+MODE_SET=0            # 1: --as-default or --isolated given explicitly
 COPY=0                # 1: copy the files instead of linking to the checkout
 DRY=0                 # 1: print what would happen, change nothing
+CHECK=0               # 1: read-only environment verification (--check)
+WIZARD=0              # 1: interactive setup walkthrough (--wizard)
 UNINSTALL=0
 PREBUILT=0            # 1: fetch pinned upstream binaries (see deps.lock)
 
@@ -132,6 +137,82 @@ is_rustim_config_link() {
   is_rustim_tree "$rl_dir"
 }
 
+# Strip trailing slashes (preserving root "/") so PATH and --bin-dir comparisons
+# do not disagree over `/x/bin` vs `/x/bin/`.
+strip_trailing_slashes() {
+  st_p=$1
+  while [ "${st_p%/}" != "$st_p" ] && [ "$st_p" != / ]; do
+    st_p=${st_p%/}
+  done
+  printf '%s\n' "$st_p"
+}
+
+# True if directory $1 (after normalizing trailing slashes) is listed in PATH.
+path_contains_dir() {
+  pc_target=$(strip_trailing_slashes "$1")
+  pc_rest=$PATH:
+  while [ -n "$pc_rest" ]; do
+    pc_entry=${pc_rest%%:*}
+    pc_rest=${pc_rest#*:}
+    [ -n "$pc_entry" ] || continue
+    if [ "$(strip_trailing_slashes "$pc_entry")" = "$pc_target" ]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+# Print the dotted Neovim version reported by binary $1, or empty.
+# NVIM_LOG_FILE=/dev/null keeps `nvim --version` side-effect-free during --check.
+nvim_version_of() {
+  NVIM_LOG_FILE=/dev/null "$1" --version 2>/dev/null | sed -n '1s/^NVIM v\([0-9.]*\).*/\1/p'
+}
+
+# Return 0 if binary $1 is executable and its version is >= MIN_NVIM (or unknown,
+# matching installer preflight); return 1 only when a parsed version is too old.
+nvim_version_ok() {
+  nvo_ver=$(nvim_version_of "$1")
+  if [ -n "$nvo_ver" ] && ! version_ge "$nvo_ver" "$MIN_NVIM"; then
+    return 1
+  fi
+  return 0
+}
+
+# Find the first `nvim` executable on PATH outside rustim's own $VENDOR/bin.
+find_system_nvim() {
+  fsn_vendor_bin=$(strip_trailing_slashes "$VENDOR/bin")
+  fsn_rest=$PATH:
+  while [ -n "$fsn_rest" ]; do
+    fsn_dir=${fsn_rest%%:*}
+    fsn_rest=${fsn_rest#*:}
+    [ -n "$fsn_dir" ] || continue
+    fsn_norm=$(strip_trailing_slashes "$fsn_dir")
+    [ "$fsn_norm" != "$fsn_vendor_bin" ] || continue
+    if [ -x "$fsn_norm/nvim" ] && [ ! -d "$fsn_norm/nvim" ]; then
+      printf '%s\n' "$fsn_norm/nvim"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# True if $1 is a copied rustim config directory (not a symlink).
+is_rustim_copied_config() {
+  [ ! -L "$1" ] && is_rustim_tree "$1"
+}
+
+# True if $1 is a symlink pointing to bin/rustim inside any rustim tree.
+is_rustim_any_launcher() {
+  [ -L "$1" ] || return 1
+  rl_bin=$(resolve_link_path "$1") || return 1
+  case $rl_bin in
+    */bin/rustim)
+      [ -x "$rl_bin" ] && is_rustim_tree "$(dirname -- "$(dirname -- "$rl_bin")")"
+      ;;
+    *) return 1 ;;
+  esac
+}
+
 # True if $1 is a symlink pointing to bin/rustim inside an upgradeable rustim release tree.
 is_rustim_launcher_link() {
   [ -L "$1" ] || return 1
@@ -183,9 +264,12 @@ version_ge() {
 
 while [ $# -gt 0 ]; do
   case $1 in
-    --as-default) AS_DEFAULT=1 ;;
+    --as-default) AS_DEFAULT=1; MODE_SET=1 ;;
+    --isolated)   AS_DEFAULT=0; MODE_SET=1 ;;
     --copy)       COPY=1 ;;
     --dry-run|-n) DRY=1 ;;
+    --check)      CHECK=1 ;;
+    --wizard)     WIZARD=1 ;;
     --uninstall)  UNINSTALL=1 ;;
     --prebuilt)   PREBUILT=1 ;;
     --bin-dir)
@@ -198,8 +282,11 @@ while [ $# -gt 0 ]; do
   shift
 done
 
+[ "$((CHECK + UNINSTALL + WIZARD))" -le 1 ] ||
+  die "--check, --wizard and --uninstall cannot be combined"
+
 case $BIN_DIR in
-  /*) ;;
+  /*) BIN_DIR=$(strip_trailing_slashes "$BIN_DIR") ;;
   *) die "--bin-dir must be an absolute path, got: $BIN_DIR" ;;
 esac
 
@@ -391,6 +478,191 @@ install_prebuilt() {
   VENDOR_NEW=0
 }
 
+check_nvim() {
+  ck_has_nvim=0
+  if [ -f "$VENDOR_MARK" ] && [ -x "$VENDOR/bin/nvim" ] && [ ! -d "$VENDOR/bin/nvim" ]; then
+    ck_v_ver=$(nvim_version_of "$VENDOR/bin/nvim")
+    if nvim_version_ok "$VENDOR/bin/nvim"; then
+      say "ok: vendored nvim ${ck_v_ver:-unknown version} ($VENDOR/bin/nvim)"
+      ck_has_nvim=1
+    else
+      say "warn: vendored nvim $VENDOR/bin/nvim ($ck_v_ver) is older than $MIN_NVIM"
+    fi
+  fi
+
+  ck_sys_path=$(find_system_nvim || true)
+  if [ -n "$ck_sys_path" ]; then
+    ck_s_ver=$(nvim_version_of "$ck_sys_path")
+    if nvim_version_ok "$ck_sys_path"; then
+      say "ok: system nvim ${ck_s_ver:-unknown version} ($ck_sys_path)"
+      ck_has_nvim=1
+    else
+      say "warn: system nvim $ck_sys_path ($ck_s_ver) is older than $MIN_NVIM"
+    fi
+  elif [ "$ck_has_nvim" = 0 ]; then
+    say "fail: nvim is not on PATH and no vendored nvim is installed (install Neovim >= $MIN_NVIM or run ./install.sh --prebuilt)"
+  fi
+  [ "$ck_has_nvim" = 1 ] || ck_fail=1
+}
+
+check_configs() {
+  ck_has_default=0
+  if is_our_link "$DEST"; then
+    say "ok: config $DEST -> $SRC"
+  elif is_rustim_config_link "$DEST"; then
+    say "ok: config $DEST -> $(resolve_link_path "$DEST") (other rustim tree)"
+  elif is_rustim_copied_config "$DEST"; then
+    say "ok: config $DEST (copied rustim tree)"
+  elif [ -e "$DEST" ] || [ -L "$DEST" ]; then
+    say "fail: config $DEST exists, but is broken or not a rustim tree"
+    ck_fail=1
+  else
+    say "fail: config $DEST is missing (run ./install.sh)"
+    ck_fail=1
+  fi
+
+  if is_our_link "$DEFAULT_DEST"; then
+    say "ok: default config $DEFAULT_DEST -> $SRC (plain nvim runs rustim)"
+    ck_has_default=1
+  elif is_rustim_config_link "$DEFAULT_DEST"; then
+    say "ok: default config $DEFAULT_DEST -> $(resolve_link_path "$DEFAULT_DEST") (plain nvim runs rustim)"
+    ck_has_default=1
+  elif is_rustim_copied_config "$DEFAULT_DEST"; then
+    say "ok: default config $DEFAULT_DEST (copied rustim tree; plain nvim runs rustim)"
+    ck_has_default=1
+  elif [ -e "$DEFAULT_DEST" ] || [ -L "$DEFAULT_DEST" ]; then
+    if [ "$AS_DEFAULT" = 1 ]; then
+      say "fail: default config $DEFAULT_DEST is not rustim (run ./install.sh --as-default)"
+      ck_fail=1
+    else
+      say "info: default config $DEFAULT_DEST is a separate setup (isolated mode)"
+    fi
+  else
+    if [ "$AS_DEFAULT" = 1 ]; then
+      say "fail: default config $DEFAULT_DEST is missing (run ./install.sh --as-default)"
+      ck_fail=1
+    else
+      say "warn: default config $DEFAULT_DEST is missing (isolated mode; plain nvim starts unconfigured without --as-default)"
+    fi
+  fi
+}
+
+check_launcher_and_path() {
+  if [ -L "$LAUNCHER" ] && [ "$(link_target "$LAUNCHER")" = "$LAUNCHER_TARGET" ] && [ -x "$LAUNCHER" ]; then
+    say "ok: launcher $LAUNCHER -> $LAUNCHER_TARGET"
+  elif is_rustim_any_launcher "$LAUNCHER"; then
+    say "ok: launcher $LAUNCHER -> $(link_target "$LAUNCHER")"
+  elif [ -L "$LAUNCHER" ]; then
+    say "fail: launcher $LAUNCHER -> $(link_target "$LAUNCHER") is broken or foreign"
+    ck_fail=1
+  elif [ -d "$LAUNCHER" ]; then
+    say "fail: $LAUNCHER is a directory, not the rustim launcher"
+    ck_fail=1
+  elif [ -x "$LAUNCHER" ]; then
+    say "fail: $LAUNCHER exists and is not the rustim launcher"
+    ck_fail=1
+  elif [ -e "$LAUNCHER" ]; then
+    say "fail: $LAUNCHER exists and is not executable"
+    ck_fail=1
+  else
+    say "fail: launcher $LAUNCHER is missing (run ./install.sh)"
+    ck_fail=1
+  fi
+
+  if path_contains_dir "$BIN_DIR"; then
+    say "ok: $BIN_DIR is in PATH"
+    ck_found=$(command -v rustim 2>/dev/null || true)
+    if [ -n "$ck_found" ] && [ "$ck_found" != "$LAUNCHER" ]; then
+      say "warn: 'rustim' on PATH resolves to $ck_found instead of $LAUNCHER"
+    fi
+  else
+    say "fail: $BIN_DIR is not in PATH (add: export PATH=\"$BIN_DIR:\$PATH\")"
+    ck_fail=1
+  fi
+}
+
+check_editor() {
+  ck_ed=${EDITOR:-}
+  if [ -z "$ck_ed" ]; then
+    say "info: EDITOR is unset (set EDITOR=rustim, or use --as-default with EDITOR=nvim)"
+    return 0
+  fi
+  ck_ed_base=$(basename -- "$ck_ed")
+  case $ck_ed_base in
+    nvim)
+      if [ "$ck_has_default" = 1 ]; then
+        say "ok: EDITOR=$ck_ed (uses $DEFAULT_DEST -> rustim)"
+      else
+        say "warn: EDITOR=$ck_ed opens vanilla nvim because $DEFAULT_DEST is not linked to rustim (use --as-default or set EDITOR=rustim)"
+      fi
+      ;;
+    vim|vi)
+      say "warn: EDITOR=$ck_ed does not launch Neovim (set EDITOR=rustim, or EDITOR=nvim with --as-default)" ;;
+    rustim)
+      say "ok: EDITOR=$ck_ed" ;;
+    *)
+      say "info: EDITOR=$ck_ed" ;;
+  esac
+}
+
+# Check mode (--check / `rustim doctor`): read-only, zero side effects.
+run_check() {
+  ck_fail=0
+  check_nvim
+  check_configs
+  check_launcher_and_path
+  check_editor
+  return "$ck_fail"
+}
+
+if [ "$CHECK" = 1 ]; then
+  run_check
+  exit $?
+fi
+
+# Interactive wizard: ask for isolated vs --as-default and optionally --prebuilt
+# on explicit --wizard, or on a first-time TTY install when no mode flag was given.
+prompt_setup_mode() {
+  if [ "$WIZARD" = 1 ]; then
+    [ -t 0 ] && [ -t 1 ] || die "--wizard requires an interactive terminal"
+  elif [ "$MODE_SET" = 0 ] && [ "$DRY" = 0 ] && [ "$UNINSTALL" = 0 ] &&
+       [ -t 0 ] && [ -t 1 ] && [ ! -e "$DEST" ] && [ ! -L "$DEST" ]; then
+    :
+  else
+    return 0
+  fi
+
+  wz_def=1
+  [ "$AS_DEFAULT" = 1 ] && wz_def=2
+  say ""
+  say "rustim setup mode:"
+  say "  1) Isolated ($DEST only; start with \`rustim\`)"
+  say "  2) Also default \`nvim\` ($DEFAULT_DEST -> rustim; backs up existing config)"
+  printf 'Choose [1/2] (default %s): ' "$wz_def"
+  IFS= read -r wz_choice || wz_choice=$wz_def
+  [ -n "$wz_choice" ] || wz_choice=$wz_def
+  case $wz_choice in
+    1|isolated|no|n|N)  AS_DEFAULT=0 ;;
+    2|default|yes|y|Y)  AS_DEFAULT=1 ;;
+    *) die "unknown choice '$wz_choice'; expected 1 or 2" ;;
+  esac
+
+  if [ "$WIZARD" = 1 ] && [ "$PREBUILT" = 0 ]; then
+    wz_need_nvim=1
+    wz_sys=$(find_system_nvim || true)
+    if [ -n "$wz_sys" ] && nvim_version_ok "$wz_sys"; then
+      wz_need_nvim=0
+    fi
+    if [ "$wz_need_nvim" = 1 ]; then
+      printf 'No usable Neovim >= %s found on PATH. Fetch verified prebuilt binaries (--prebuilt)? [y/N]: ' "$MIN_NVIM"
+      IFS= read -r wz_pb || wz_pb=n
+      case $wz_pb in
+        y|Y|yes|YES) PREBUILT=1 ;;
+      esac
+    fi
+  fi
+}
+
 # ---------------------------------------------------------------------------
 # Uninstall: remove only what install created (links to this checkout and
 # the launcher). Copies and backups are left for you to delete by hand.
@@ -429,6 +701,8 @@ if [ "$PREBUILT" = 0 ] && [ -d "$SRC/vendor" ]; then
   PREBUILT=1
 fi
 
+prompt_setup_mode
+
 # ---------------------------------------------------------------------------
 # Preflight
 # ---------------------------------------------------------------------------
@@ -437,8 +711,8 @@ if [ "$PREBUILT" = 1 ]; then
   : # rustim brings its own Neovim; the one on PATH does not matter.
 elif command -v nvim >/dev/null 2>&1; then
   # First line looks like "NVIM v0.13.0" (maybe with a "-dev" suffix).
-  have=$(nvim --version 2>/dev/null | sed -n '1s/^NVIM v\([0-9.]*\).*/\1/p')
-  if [ -n "$have" ] && ! version_ge "$have" "$MIN_NVIM"; then
+  if ! nvim_version_ok "$(command -v nvim)"; then
+    have=$(nvim_version_of "$(command -v nvim)")
     die "Neovim $have is too old; rustim needs $MIN_NVIM or newer (or use --prebuilt)"
   fi
 else
@@ -537,7 +811,7 @@ else
   did "linked $LAUNCHER" "would link $LAUNCHER -> $LAUNCHER_TARGET"
   case :$PATH: in
     *:"$BIN_DIR":*) ;;
-    *) warn "$BIN_DIR is not on your PATH; add it to use the rustim command" ;;
+    *) path_contains_dir "$BIN_DIR" || warn "$BIN_DIR is not on your PATH; add it to use the rustim command" ;;
   esac
 fi
 

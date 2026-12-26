@@ -17,6 +17,19 @@ set -eu
 : "${NVIM_APPNAME:=rustim}"
 export NVIM_APPNAME
 
+# Remember the directory the launcher was invoked from before PATH is modified,
+# so `rustim doctor` checks the launcher's actual bin-dir automatically.
+case $0 in
+  */*) RUSTIM_BIN_DIR=$(cd -- "$(dirname -- "$0")" && pwd) ;;
+  *)
+    rustim_resolved=$(command -v -- "$0" 2>/dev/null || true)
+    case $rustim_resolved in
+      */*) RUSTIM_BIN_DIR=$(cd -- "$(dirname -- "$rustim_resolved")" && pwd) ;;
+      *) RUSTIM_BIN_DIR= ;;
+    esac
+    ;;
+esac
+
 # Find our own folder, even when called through the ~/.local/bin symlink.
 self=$0
 while [ -L "$self" ]; do
@@ -49,6 +62,7 @@ if [ $# -gt 0 ]; then
     *)
       if [ -x "$here/rustim-$1" ]; then
         sub=$1; shift
+        export RUSTIM_BIN_DIR
         exec "$here/rustim-$sub" "$@"
       fi
       ;;
@@ -132,6 +146,7 @@ rustim $(rustim_version), a Neovim distribution for Rust
 
 Usage:
   rustim [options] [file ...]
+  rustim doctor [--as-default] [--bin-dir DIR] check launcher, PATH and config setup
   rustim ssh [user@]host[:port]     shell on host; \`redit file\` there opens it here
   rustim edit [user@]host:/path ... edit remote files in this rustim
 EOF
