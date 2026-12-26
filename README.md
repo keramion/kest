@@ -82,6 +82,9 @@ echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.profile    # bash / sh
 |---|---|
 | `--prebuilt` | Download and SHA-256-verify the pinned Neovim, `tree-sitter` CLI, and `blink.cmp` binaries from `deps.lock` into `~/.local/share/rustim/vendor` (automatic inside a release archive, offline). |
 | `--as-default` | Also make it *the* Neovim config: `~/.config/nvim` becomes a link to the checkout. An existing `~/.config/nvim` is moved to `~/.config/nvim.bak.<date>`, never deleted. |
+| `--isolated` | Keep plain `nvim` untouched (only `~/.config/rustim`), skipping the first-time terminal prompt (even with `--copy` or `--prebuilt`). |
+| `--wizard` | Ask interactively between isolated mode and `--as-default` (and `--prebuilt` if Neovim is missing or too old). |
+| `--check` | Verify Neovim, `~/.config/rustim`, `~/.config/nvim`, launcher, `PATH`, and `$EDITOR` without changing files (also available as `rustim doctor [--bin-dir DIR]`). |
 | `--copy` | Copy the files instead of linking. Updates then need a re-install. |
 | `--bin-dir DIR` | Put the `rustim` command somewhere other than `~/.local/bin`. |
 | `--dry-run` | Print every step, change nothing. |

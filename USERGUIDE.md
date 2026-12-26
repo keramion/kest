@@ -389,9 +389,9 @@ tmux: add `set -g set-clipboard on` and `set -as terminal-features ',*:RGB'` to 
 
 ```
 ~/.config/rustim -> ~/myprojects/rustim     (or ~/.config/nvim with --as-default)
-├── install.sh             installer (links, backups, uninstall; never overwrites)
+├── install.sh             installer (`--wizard`, `--check`, `--isolated`, `--as-default`, `--uninstall`; never overwrites)
 ├── VERSION                release series, e.g. 0.3 (release archives: full version, e.g. 0.3.12)
-├── bin/rustim             launcher: NVIM_APPNAME=rustim, --version/--help, `rustim <sub>` -> bin/rustim-<sub>
+├── bin/rustim             launcher: NVIM_APPNAME=rustim, --version/--help, `rustim <sub>` (e.g. `doctor`, `ssh`, `edit`)
 ├── doc/rustim.txt         :help rustim
 ├── docs/                  REMOTE.md (SSH editing), ROADMAP.md
 ├── init.lua               lazy.nvim bootstrap & setup
