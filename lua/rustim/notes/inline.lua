@@ -429,8 +429,152 @@ local function add_block_id(line, opaque, spans)
   end
 end
 
---- Spans of `line`, sorted by `s`. Code spans are part of every flavor; the
---- other kinds depend on `profile`.
+local function add_emoji(line, hidden, spans)
+  local from = 1
+  while true do
+    local at = line:find(":", from, true)
+    if not at then
+      return
+    end
+    -- A rejected colon pair must leave its second colon free to open a name.
+    from = at + 1
+    local name = line:match("^:([a-z0-9_+%-]+):", at)
+    local s = at - 1
+    -- Without a letter it is a time or a ratio, as in `12:30:45`.
+    if name and name:find("%l") and not (M.is_escaped(line, s) or in_any(hidden, s)) then
+      local e = s + #name + 2
+      spans[#spans + 1] = { kind = "emoji", s = s, e = e, inner_s = s + 1, inner_e = e - 1, name = name }
+      from = e + 1
+    end
+  end
+end
+
+-- Lua's `%w` is ASCII only, so other characters are classified by Vim, which
+-- tells letters apart from punctuation such as typographic quotes.
+local function is_word(char)
+  if char:byte(1) == nil or char:byte(1) < 128 then
+    return char:find("^%w") ~= nil
+  end
+  local class = vim.fn.charclass(char)
+  -- 0 is blank, 1 punctuation, 3 emoji; the rest are kinds of word characters.
+  return class == 2 or class > 3
+end
+
+-- The character that ends right before 0-based byte `col`.
+local function char_before(line, col)
+  if col == 0 then
+    return ""
+  end
+  return line:sub(col + vim.str_utf_start(line, col), col)
+end
+
+-- The character that starts at 0-based byte `col`.
+local function char_at(line, col)
+  if col >= #line then
+    return ""
+  end
+  return line:sub(col + 1, col + 1 + vim.str_utf_end(line, col + 1))
+end
+
+-- The unescaped, visible part of the delimiter run at 1-based `at`, and the
+-- index after the whole run.
+local function delimiter_run(line, at, hidden)
+  local char = line:sub(at, at)
+  local last = select(2, line:find("^%" .. char .. "+", at))
+  local s = at - 1
+  if M.is_escaped(line, s) then
+    s = s + 1
+  end
+  local length = last - s
+  if length == 0 or (char == "~" and length ~= 2) or in_any(hidden, s) then
+    return nil, last + 1
+  end
+
+  local before, after = char_before(line, s), char_at(line, last)
+  local can_open = after:find("^[^ \t]") ~= nil
+  local can_close = before:find("^[^ \t]") ~= nil
+  -- `snake_case` names are common in notes and must stay as written.
+  if char == "_" then
+    can_open = can_open and not is_word(before)
+    can_close = can_close and not is_word(after)
+  end
+  return { char = char, s = s, e = last, length = length, can_open = can_open, can_close = can_close }, last + 1
+end
+
+local function pairs_with(opener, closer)
+  if opener.char ~= closer.char then
+    return false
+  end
+  -- CommonMark's "rule of 3": without it the `**` inside `*a**b*` would be
+  -- split up to end the emphasis that the first `*` opened.
+  local either_way = opener.can_close or closer.can_open
+  return not (either_way and (opener.length + closer.length) % 3 == 0 and opener.length % 3 ~= 0)
+end
+
+-- Matches `run` against the openers on `stack`, then keeps what is left of it
+-- as an opener. Openers take from their inner end and closers from theirs, so
+-- that `***x***` nests emphasis around strong.
+local function match_run(stack, run, spans)
+  local i = #stack
+  while run.can_close and run.s < run.e and i > 0 do
+    local opener = stack[i]
+    if pairs_with(opener, run) then
+      local double = opener.e - opener.s >= 2 and run.e - run.s >= 2
+      local width = double and 2 or 1
+      local kind = run.char == "~" and "strike" or double and "strong" or "emph"
+      spans[#spans + 1] = { kind = kind, s = opener.e - width, e = run.s + width, inner_s = opener.e, inner_e = run.s }
+      opener.e = opener.e - width
+      run.s = run.s + width
+      -- Openers inside the new span can no longer close without crossing it.
+      for above = #stack, i + 1, -1 do
+        stack[above] = nil
+      end
+      if opener.s == opener.e then
+        stack[i] = nil
+        i = i - 1
+      end
+    else
+      i = i - 1
+    end
+  end
+  if run.can_open and run.s < run.e then
+    stack[#stack + 1] = run
+  end
+end
+
+-- The start of the innermost link or wiki link around byte `col`, or -1.
+local function enclosing(containers, col)
+  local start = -1
+  for _, span in ipairs(containers) do
+    if col >= span.s and col < span.e and span.s > start then
+      start = span.s
+    end
+  end
+  return start
+end
+
+-- Strong, emphasis and strike. Each link has its own stack of openers, so that
+-- no pair crosses the boundary of a link text or alias.
+local function add_emphasis(line, hidden, containers, spans)
+  local stacks = {}
+  local from = 1
+  while true do
+    local at = line:find("[*_~]", from)
+    if not at then
+      return
+    end
+    local run
+    run, from = delimiter_run(line, at, hidden)
+    if run then
+      local scope = enclosing(containers, run.s)
+      stacks[scope] = stacks[scope] or {}
+      match_run(stacks[scope], run, spans)
+    end
+  end
+end
+
+--- Spans of `line`, sorted by `s`. Code spans and emphasis are part of every
+--- flavor; the other kinds depend on `profile`.
 function M.scan(line, profile)
   if #line > M.MAX_LINE then
     return {}
@@ -450,15 +594,22 @@ function M.scan(line, profile)
   vim.list_extend(spans, urls)
 
   local hidden = vim.list_extend(destination_ranges(wikis, links, urls), opaque)
+  -- Tag and emoji names may hold `_`, which must not act as a delimiter.
+  local words = {}
   if profile.tags then
-    add_tags(line, hidden, spans)
+    add_tags(line, hidden, words)
   end
+  if profile.emoji then
+    add_emoji(line, hidden, words)
+  end
+  vim.list_extend(spans, words)
   if profile.mark then
     add_marks(line, hidden, spans)
   end
   if profile.block_ids then
     add_block_id(line, opaque, spans)
   end
+  add_emphasis(line, vim.list_extend(hidden, words), vim.list_extend(vim.list_slice(wikis), links), spans)
 
   table.sort(spans, function(a, b)
     return a.s < b.s

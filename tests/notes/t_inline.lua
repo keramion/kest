@@ -368,3 +368,83 @@ end)
 T.test("gfm has no tags, marks, comments or block ids", function()
   T.eq(inline.scan("#t ==m== %% c %% ^id", flavor.profiles.gfm), {})
 end)
+
+local function span(kind, s, e, width)
+  return { kind = kind, s = s, e = e, inner_s = s + width, inner_e = e - width }
+end
+
+local function emoji(s, e, name)
+  return { kind = "emoji", s = s, e = e, inner_s = s + 1, inner_e = e - 1, name = name }
+end
+
+local function gfm_scan(line)
+  return inline.scan(line, flavor.profiles.gfm)
+end
+
+T.test("strong, emphasis and strike report their delimiters", function()
+  T.eq(obs("**a**"), { span("strong", 0, 5, 2) })
+  T.eq(obs("__a__"), { span("strong", 0, 5, 2) })
+  T.eq(obs("*a*"), { span("emph", 0, 3, 1) })
+  T.eq(obs("_a_"), { span("emph", 0, 3, 1) })
+  T.eq(obs("~~x~~"), { span("strike", 0, 5, 2) })
+  T.eq(gfm_scan("**a**"), { span("strong", 0, 5, 2) })
+end)
+
+T.test("a triple run gives one strong and one emph", function()
+  T.eq(obs("***a***"), { span("emph", 0, 7, 1), span("strong", 1, 6, 2) })
+  T.eq(obs("___a___"), { span("emph", 0, 7, 1), span("strong", 1, 6, 2) })
+end)
+
+T.test("spaced, unpaired, escaped or wrong-length delimiters give nothing", function()
+  for _, line in ipairs({
+    "a * b * c", "** a**", "**a **", "*a", "a*", "***", "****", "\\*a*", "*a\\*",
+    "~x~", "~~~x~~~", "~~ x~~", "**a~~",
+  }) do
+    T.eq(obs(line), {}, line)
+  end
+end)
+
+T.test("underscores do not apply between letters or digits", function()
+  for _, line in ipairs({ "a_b_c", "a__b__c", "1_2_3", "ü_b_ü", "_a_b", "a_b_" }) do
+    T.eq(obs(line), {}, line)
+  end
+  T.eq(obs("„_a_“"), { span("emph", 3, 6, 1) })
+  T.eq(obs("a*b*c"), { span("emph", 1, 4, 1) })
+end)
+
+T.test("emphasis nests without crossing", function()
+  T.eq(obs("**a *b* c**"), { span("strong", 0, 11, 2), span("emph", 4, 7, 1) })
+  T.eq(obs("*a**b*"), { span("emph", 0, 6, 1) })
+  T.eq(obs("*a _b* c_"), { span("emph", 0, 6, 1) })
+end)
+
+T.test("emphasis stays on one side of a link boundary", function()
+  T.eq(kinds("[**b**](u)"), { "link", "strong" })
+  T.eq(kinds("**[b](u)**"), { "strong", "link" })
+  T.eq(kinds("[[n|_a_]]"), { "wiki", "emph" })
+  T.eq(kinds("*a [b* c](u)"), { "link" })
+end)
+
+T.test("code, comments, addresses and tags hold no emphasis", function()
+  for _, line in ipairs({
+    "`**a**`", "%% **a** %%", "[[_a_]]", "[x](_a_)", "http://x.y/_a_", "#_a_",
+  }) do
+    for _, kind in ipairs({ "strong", "emph", "strike" }) do
+      T.eq(of_kind(kind, line), {}, line)
+    end
+  end
+end)
+
+T.test("an emoji needs a name with a letter", function()
+  T.eq(gfm_scan(":smile:"), { emoji(0, 7, "smile") })
+  T.eq(gfm_scan(":+1: :e-mail:"), { emoji(5, 13, "e-mail") })
+  T.eq(gfm_scan("12:30:45"), {})
+  T.eq(gfm_scan(":30:x:"), { emoji(3, 6, "x") })
+  T.eq(gfm_scan(":a_b_:"), { emoji(0, 6, "a_b_") })
+  T.eq(obs(":smile:"), {})
+  for _, line in ipairs({ ":Smile:", ": a :", "\\:a:", "`:a:`", "[x](:a:)" }) do
+    T.eq(vim.tbl_filter(function(found)
+      return found.kind == "emoji"
+    end, gfm_scan(line)), {}, line)
+  end
+end)
