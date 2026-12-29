@@ -62,26 +62,63 @@ local function trim_padding(line, inner_s, inner_e)
   return inner_s, inner_e
 end
 
--- Code spans and, if `comments` is set, one-line comments: the two constructs
+local HTML_COMMENT = { open = "<!--", close = "-->", unclosed_skip = 1 }
+-- An unclosed `%%` is used up, so that the second `%` of `%%%` opens nothing.
+local PERCENT_COMMENT = { open = "%%", close = "%%", unclosed_skip = 2 }
+
+-- The 1-based start and the syntax of the next comment opener, if any.
+local function next_comment(line, from, percent_comments)
+  local html = line:find(HTML_COMMENT.open, from, true)
+  local percent = percent_comments and line:find(PERCENT_COMMENT.open, from, true)
+  if percent and (not html or percent < html) then
+    return percent, PERCENT_COMMENT
+  end
+  return html, HTML_COMMENT
+end
+
+-- True if byte `col` is part of an address. A range that starts inside a comment
+-- or code span was read from hidden text and protects nothing.
+local function in_address(destinations, spans, col)
+  for _, range in ipairs(destinations) do
+    if col >= range.s and col < range.e and not in_any(spans, range.s) then
+      return true
+    end
+  end
+  return false
+end
+
+-- Code spans and, if `destinations` is given, one-line comments: the constructs
 -- whose content is not parsed. They share one pass because whichever opens first
--- swallows the delimiters of the other. No comment opens in `destinations`,
--- where `%%` is part of an address.
-local function opaque_spans(line, comments, destinations)
+-- swallows the delimiters of the others. No comment opens in an address.
+local function opaque_spans(line, destinations, percent_comments)
   local spans = {}
   local from = 1
   while true do
     local first, last = line:find("`+", from)
-    local percent = comments and line:find("%%", from, true)
-    if percent and (not first or percent < first) then
-      local col = percent - 1
-      if M.is_escaped(line, col) or in_any(destinations, col) then
-        from = percent + 1
+    local at, syntax
+    if destinations then
+      at, syntax = next_comment(line, from, percent_comments)
+    end
+    if at and (not first or at < first) then
+      local col = at - 1
+      if M.is_escaped(line, col) or in_address(destinations, spans, col) then
+        from = at + 1
       else
-        local close = line:find("%%", percent + 2, true)
-        if close then
-          spans[#spans + 1] = { kind = "comment", s = col, e = close + 1, inner_s = col + 2, inner_e = close - 1 }
+        -- Searching from two bytes in lets `<!-->` close itself, as in HTML.
+        local close_first, close_last = line:find(syntax.close, at + 2, true)
+        if close_first then
+          local inner_s = col + #syntax.open
+          spans[#spans + 1] = {
+            kind = "comment",
+            s = col,
+            e = close_last,
+            inner_s = inner_s,
+            inner_e = math.max(inner_s, close_first - 1),
+          }
+          from = close_last + 1
+        else
+          from = at + syntax.unclosed_skip
         end
-        from = close and close + 2 or percent + 2
       end
     elseif not first then
       return spans
@@ -583,8 +620,8 @@ function M.scan(line, profile)
   local wikis, links, urls = links_and_urls(line, profile, opaque)
   -- Comments and destinations depend on each other, so the destinations are
   -- found without comments first and the line is then parsed around them.
-  if profile.comments and line:find("%%", 1, true) then
-    opaque = opaque_spans(line, true, destination_ranges(wikis, links, urls))
+  if next_comment(line, 1, profile.comments) then
+    opaque = opaque_spans(line, destination_ranges(wikis, links, urls), profile.comments)
     wikis, links, urls = links_and_urls(line, profile, opaque)
   end
 

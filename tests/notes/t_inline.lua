@@ -448,3 +448,59 @@ T.test("an emoji needs a name with a letter", function()
     end, gfm_scan(line)), {}, line)
   end
 end)
+
+local function html(s, e)
+  return { kind = "comment", s = s, e = e, inner_s = s + 4, inner_e = e - 3 }
+end
+
+T.test("an HTML comment hides everything inside it in every flavor", function()
+  T.eq(obs("a <!-- [[x]] #t --> b"), { html(2, 19) })
+  for _, line in ipairs({
+    "a <!-- [b](c) ![d](e) --> f",
+    "a <!-- **b** _c_ ~~d~~ ==e== --> f",
+    "a <!-- http://x.y :smile: ` %% ^id --> f",
+  }) do
+    for _, each in ipairs({ flavor.profiles.obsidian, flavor.profiles.gfm }) do
+      local found = inline.scan(line, each)
+      T.eq({ #found, found[1].kind }, { 1, "comment" }, line)
+    end
+  end
+  T.eq(kinds("x <!-- ^abc -->"), { "comment" })
+end)
+
+T.test("two comments on a line are two spans", function()
+  T.eq(obs("<!-- a --> #t <!-- b -->"), { html(0, 10), tag(11, 13, "t"), html(14, 24) })
+end)
+
+T.test("the shortest comments keep their inner range inside the span", function()
+  T.eq(obs("a <!--> b"), { { kind = "comment", s = 2, e = 7, inner_s = 6, inner_e = 6 } })
+  T.eq(obs("a <!---> b"), { { kind = "comment", s = 2, e = 8, inner_s = 6, inner_e = 6 } })
+end)
+
+T.test("an HTML comment opens neither in code nor when escaped", function()
+  T.eq(kinds("`<!--` #t -->"), { "code", "tag" })
+  T.eq(kinds("\\<!-- #t -->"), { "tag" })
+  T.eq(kinds("\\\\<!-- #t -->"), { "comment" })
+end)
+
+T.test("an unclosed HTML comment gives no span", function()
+  T.eq(kinds("a <!-- #t"), { "tag" })
+  T.eq(kinds("a <!-- `b` --"), { "code" })
+end)
+
+T.test("an HTML comment opens in no address", function()
+  T.eq(kinds("[a](x<!--y) #t -->"), { "link", "tag" })
+  T.eq(kinds("[a](<!--y-->)"), { "link" })
+  T.eq(kinds("[[a <!--]] #t -->"), { "wiki", "tag" })
+  T.eq(kinds("[[a|<!-- b -->]]"), { "wiki", "comment" })
+end)
+
+T.test("brackets inside a comment make no address that shields a later one", function()
+  T.eq(kinds("<!-- [[ --> x <!-- ]] #t -->"), { "comment", "comment" })
+  T.eq(kinds("%% [[ %% x %% ]] #t %%"), { "comment", "comment" })
+end)
+
+T.test("the comment that opens first swallows the other kind", function()
+  T.eq(kinds("<!-- %% --> #t %%"), { "comment", "tag" })
+  T.eq(kinds("%% <!-- %% #t -->"), { "comment", "tag" })
+end)
