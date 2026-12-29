@@ -504,3 +504,47 @@ T.test("the comment that opens first swallows the other kind", function()
   T.eq(kinds("<!-- %% --> #t %%"), { "comment", "tag" })
   T.eq(kinds("%% <!-- %% #t -->"), { "comment", "tag" })
 end)
+
+local obs = require("rustim.notes.flavor").profiles.obsidian
+
+-- Overlapping URL spans confuse resolvers, renderers and highlighters on redirect and archive URLs.
+T.test("inline.scan does not emit nested overlapping url spans", function()
+  local spans = inline.scan("https://example.com/?next=http://evil.com", obs)
+  local urls = vim.tbl_filter(function(s)
+    return s.kind == "url"
+  end, spans)
+  T.eq(#urls, 1)
+  T.eq(urls[1].target, "https://example.com/?next=http://evil.com")
+end)
+
+local function tag_names(line)
+  local names = {}
+  for _, s in ipairs(inline.scan(line, obs)) do
+    if s.kind == "tag" then
+      names[#names + 1] = s.name
+    end
+  end
+  return names
+end
+
+-- Matching all raw non-ASCII bytes would sweep CJK full stops and em dashes into tag names.
+T.test("inline.scan stops tag names before Unicode punctuation", function()
+  T.eq(tag_names("#tag。 #foo—bar"), { "tag", "foo" })
+  T.eq(tag_names("#。 #12。 #a\227\128\128b"), { "a" })
+end)
+
+T.test("inline.scan keeps emoji and letters of every script in tag names", function()
+  -- The escaped bytes are the joiners U+200C and U+200D and the selector U+FE0F.
+  local names = {
+    "café",
+    "日本語",
+    "می\226\128\140روم",
+    "👩\226\128\141💻",
+    "❤\239\184\143",
+    "✅done",
+    "a/б-γ_1",
+  }
+  for _, name in ipairs(names) do
+    T.eq(tag_names("#" .. name), { name })
+  end
+end)

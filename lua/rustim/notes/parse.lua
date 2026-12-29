@@ -14,6 +14,27 @@ local function content_col(line)
   return (line:find("[^ \t]") or #line + 1) - 1
 end
 
+-- The column reached after the first `upto` bytes of `line`: a tab runs to the
+-- next multiple of four.
+local function column(line, upto)
+  local col = 0
+  for i = 1, upto do
+    col = line:byte(i) == 9 and col + 4 - col % 4 or col + 1
+  end
+  return col
+end
+
+-- Columns of indent before byte `col` of the content behind a quote prefix of
+-- `off` bytes. Tab stops count from the start of the line, and a tab after `>`
+-- gives only one of its columns to the marker.
+local function indentation(line, off, col)
+  local base = column(line, off)
+  if off > 0 and line:byte(off) == 9 then
+    base = column(line, off - 1) + 1
+  end
+  return column(line, off + col) - base
+end
+
 -- From four columns on a line is indented code, which counts as plain text, so
 -- headings and fences may be indented by three spaces at most.
 local function block_start(line)
@@ -22,7 +43,7 @@ end
 
 local function heading_level(line)
   local hashes, after = line:match("^(#+)(.?)", block_start(line))
-  if hashes and #hashes <= 6 and (after == "" or after == " ") then
+  if hashes and #hashes <= 6 and (after == "" or after == " " or after == "\t") then
     return #hashes
   end
 end
@@ -36,26 +57,6 @@ local function frontmatter_end(src)
   for i = 2, #src do
     if src[i]:find("^%-%-%-[ \t]*$") or src[i]:find("^%.%.%.[ \t]*$") then
       return i
-    end
-  end
-end
-
--- The column of the `%%` that leaves a comment open on `line`, or nil.
--- inline.scan owns what counts as a delimiter (code spans, escapes, addresses):
--- an appended closer yields a comment reaching the end only if some `%%` was
--- still waiting for one.
-local function open_percent(line, profile)
-  if not (profile.comments and line:find("%%", 1, true)) then
-    return nil
-  end
-  local probe = line .. " %%"
-  if #probe > inline.MAX_LINE then
-    -- Such a line has no inline constructs, so the exact column cannot matter.
-    return select(2, line:gsub("%%%%", "")) % 2 == 1 and #line or nil
-  end
-  for _, span in ipairs(inline.scan(probe, profile)) do
-    if span.kind == "comment" and span.e == #probe then
-      return span.s
     end
   end
 end
@@ -88,7 +89,7 @@ local function opens_comment(line, profile)
   if not rest then
     return "-->"
   end
-  local col = open_percent(line:sub(rest + 1), profile)
+  local col = inline.open_percent(line:sub(rest + 1), profile)
   if col then
     return "%%", rest + col
   end
@@ -140,30 +141,32 @@ end
 -- A fence opens at any indent and also behind a list marker, because code under
 -- a list item sits at the item's column. Missing one there would turn its closer
 -- into an opener and hide the rest of the note.
-local function opening_fence(line, in_list)
-  local _, _, content = list_item(line)
-  local col = content or content_col(line)
+local function opening_fence(line, off, in_list)
+  local body = line:sub(off + 1)
+  local _, _, content = list_item(body)
+  local col = content or content_col(body)
+  local indent = indentation(line, off, col)
   -- Outside a list, four columns make indented code, which is plain text.
-  if not (content or in_list) and col > 3 then
+  if not (content or in_list) and indent > 3 then
     return nil
   end
   local at = col + 1
-  local run = line:match("^```+", at) or line:match("^~~~+", at)
+  local run = body:match("^```+", at) or body:match("^~~~+", at)
   if not run then
     return nil
   end
-  local info = line:sub(at + #run)
+  local info = body:sub(at + #run)
   -- A backtick in the info string means this is inline code such as ```a```.
   if run:sub(1, 1) == "`" and info:find("`", 1, true) then
     return nil
   end
-  return { char = run:sub(1, 1), length = #run, col = col, item = content ~= nil }, info:match("[^ \t]+")
+  return { char = run:sub(1, 1), length = #run, indent = indent, item = content ~= nil }, info:match("[^ \t]+")
 end
 
 -- The closer may sit up to three columns right of the opener, as in CommonMark.
-local function closes_fence(line, fence)
-  local lead, run = line:match("^([ \t]*)(" .. fence.char .. "+)[ \t]*$")
-  return run ~= nil and #run >= fence.length and #lead <= fence.col + 3
+local function closes_fence(line, off, fence)
+  local lead, run = line:sub(off + 1):match("^([ \t]*)(" .. fence.char .. "+)[ \t]*$")
+  return run ~= nil and #run >= fence.length and indentation(line, off, #lead) <= fence.indent + 3
 end
 
 -- The state may be any one character, including a multibyte one.
@@ -345,7 +348,7 @@ function M.lines(src, profile)
       local body = line:sub(off + 1)
 
       if fence then
-        if closes_fence(body, fence) then
+        if closes_fence(line, off, fence) then
           out[i] = entry("fence", "fence", off + content_col(body))
           fence = nil
         else
@@ -359,9 +362,9 @@ function M.lines(src, profile)
         end
       else
         block_depth = depth
-        local opened, lang = opening_fence(body, in_list)
+        local opened, lang = opening_fence(line, off, in_list)
         if opened then
-          in_list = opened.item or (in_list and opened.col > 0)
+          in_list = opened.item or (in_list and opened.indent > 0)
           fence = opened
           out[i] = entry("fence", "fence", off + content_col(body))
           out[i].lang = lang
@@ -407,11 +410,30 @@ end
 
 local LINK_KINDS = { wiki = true, embed = true, link = true, image = true }
 
+-- A backward scan, because a pattern anchored at the end retries every blank of
+-- a long run and takes quadratic time.
+local function last_content(line, to)
+  while to > 0 and line:find("^[ \t]", to) do
+    to = to - 1
+  end
+  return to
+end
+
 --- The column where the closing run of `#` of a heading starts, including the
 --- blanks before it, or nil. `from` is the column behind the opening run.
 function M.closing_hashes(line, from)
-  local at = line:find("[ \t]+#+[ \t]*$", from + 1)
-  return at and at - 1
+  local stop = last_content(line, #line)
+  local hashes = stop
+  while hashes > from and line:find("^#", hashes) do
+    hashes = hashes - 1
+  end
+  local blanks = hashes
+  while blanks > from and line:find("^[ \t]", blanks) do
+    blanks = blanks - 1
+  end
+  if hashes < stop and blanks < hashes then
+    return blanks
+  end
 end
 
 -- What a reader sees of a heading: its content between `from` and `to` without
@@ -468,15 +490,6 @@ end
 
 -- Frontmatter is read as a small YAML subset. Columns below are 1-based and
 -- inclusive until a tag is recorded.
-
--- A backward scan, because a pattern anchored at the end retries every blank of
--- a long run and takes quadratic time.
-local function last_content(line, to)
-  while to > 0 and line:find("^[ \t]", to) do
-    to = to - 1
-  end
-  return to
-end
 
 local function is_blank_or_comment(line, from)
   local at = line:find("[^ \t]", from)

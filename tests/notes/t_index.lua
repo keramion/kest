@@ -479,3 +479,45 @@ T.test("close cancels a refresh", function()
   vim.wait(500)
   T.eq({ called, vim.tbl_count(ix.docs) }, { false, 1 })
 end)
+
+local function with_home(home, fn)
+  local old_home = vim.env.HOME
+  vim.env.HOME = home
+  local ok, err = pcall(fn)
+  vim.env.HOME = old_home
+  assert(ok, err)
+end
+
+-- Security invariant: $HOME and / must never be indexed, even through a direct reload.
+T.test("index.reload refuses to index files inside HOME or /", function()
+  local fake_home = T.vault({ ["secret.md"] = "# Secret\n" })
+  local ix_home = index.new(fake_home, "obsidian")
+  with_home(fake_home, function()
+    ix_home:reload("secret.md")
+  end)
+  T.eq(ix_home.docs["secret.md"], nil, "file inside $HOME must not be indexed")
+
+  local ix_root = index.new("/", "obsidian")
+  ix_root:reload("etc/hosts")
+  T.eq(ix_root.other["etc/hosts"], nil, "file inside / must not be indexed")
+end)
+
+T.test("build and refresh index nothing when the root is HOME", function()
+  local fake_home = T.vault({ ["secret.md"] = "# Secret\n" })
+  local ix = index.new(fake_home, "obsidian")
+  with_home(fake_home, function()
+    local done = 0
+    local function finished()
+      done = done + 1
+    end
+    ix:build(finished)
+    assert(vim.wait(2000, function()
+      return done == 1
+    end), "build did not finish")
+    ix:refresh(finished)
+    assert(vim.wait(2000, function()
+      return done == 2
+    end), "refresh did not finish")
+  end)
+  T.eq(ix.docs, {})
+end)

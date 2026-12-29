@@ -300,7 +300,12 @@ function M.excluded(rel)
   return false
 end
 
-local function is_excluded_root(real_root)
+--- True if nothing below `root` may be indexed: `/`, `$HOME`, or a root that
+--- does not resolve.
+---@param root string
+---@return boolean
+function M.excluded_root(root)
+  local real_root = real_root_of(root)
   if not real_root or platform.is_fs_root(real_root) then return true end
   for _, candidate in ipairs({ vim.env.HOME, uv.os_homedir() }) do
     if candidate and candidate ~= "" then
@@ -393,7 +398,7 @@ end
 function M.list(root, cb)
   local real_root = real_root_of(root)
   local st = real_root and uv.fs_stat(real_root) or nil
-  if not real_root or not st or st.type ~= "directory" or is_excluded_root(real_root) then
+  if not real_root or not st or st.type ~= "directory" or M.excluded_root(real_root) then
     vim.schedule(function()
       cb({}, {}, false)
     end)
