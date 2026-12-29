@@ -12,6 +12,9 @@ local M = {}
 M.MAX_FILES = 20000
 M.MAX_BYTES = 2 * 1024 * 1024
 
+-- Indexing shares the main loop with the editor, so it yields after this long.
+local SLICE_NS = 5 * 1000 * 1000
+
 local Index = {}
 Index.__index = Index
 
@@ -75,6 +78,17 @@ local function unmap(ix, rel)
     map_drop(ix.by_name, name_key(rel), rel)
   end
   ix.docs[rel], ix.other[rel], ix.dirty[rel] = nil, nil, nil
+end
+
+-- Skipped files are remembered so that reloading one does not count it twice.
+local function skip(ix, rel)
+  local counted = ix.oversized[rel]
+  unmap(ix, rel)
+  ix.stats[rel] = nil
+  if not counted then
+    ix.oversized[rel] = true
+    ix.skipped = ix.skipped + 1
+  end
 end
 
 local function unskip(ix, rel)
@@ -144,15 +158,7 @@ function Index:reload(rel)
   if not is_note(rel) then
     self:add_other(rel)
   elseif st.size > M.MAX_BYTES then
-    -- Remembered so that reloading the same file again does not count it twice.
-    local counted = self.oversized[rel]
-    unmap(self, rel)
-    self.stats[rel] = nil
-    if not counted then
-      self.oversized[rel] = true
-      self.skipped = self.skipped + 1
-    end
-    return
+    return skip(self, rel)
   else
     local lines = text.read(path, M.MAX_BYTES)
     if not lines then
@@ -161,6 +167,64 @@ function Index:reload(rel)
     self:set(rel, lines)
   end
   self.stats[rel] = { mtime = st.mtime, size = st.size }
+end
+
+--- Index every file of the vault without blocking the editor, then call `cb(ix)`.
+--- A build that is still running is cancelled first.
+---@param cb fun(ix: table)
+function Index:build(cb)
+  self:close()
+  -- A pending listing or an already queued callback cannot be withdrawn, so each
+  -- of them checks that its build is still the current one.
+  local job = {}
+  self.job = job
+
+  vault.list(self.root, function(md, other)
+    if self.job ~= job then
+      return
+    end
+    -- Notes come first, so the cap drops attachments before it drops notes.
+    local rels = vim.list_extend(md, other)
+    local last = math.min(#rels, M.MAX_FILES)
+    self.skipped = self.skipped + #rels - last
+    local i = 1
+    job.timer = assert(uv.new_timer())
+
+    local step
+    step = vim.schedule_wrap(function()
+      if self.job ~= job then
+        return
+      end
+      local deadline = uv.hrtime() + SLICE_NS
+      while i <= last and uv.hrtime() < deadline do
+        -- Unsaved buffer text wins over the disk. One broken file must not end
+        -- the chain, or `cb` would never fire.
+        if not (self.dirty[rels[i]] or pcall(self.reload, self, rels[i])) then
+          skip(self, rels[i])
+        end
+        i = i + 1
+      end
+      if i <= last then
+        -- One-shot and re-armed, so slow slices cannot pile up in the queue.
+        job.timer:start(1, 0, step)
+      else
+        self:close()
+        self.ready = true
+        cb(self)
+      end
+    end)
+    job.timer:start(1, 0, step)
+  end)
+end
+
+--- Stop a running build; its callback never fires.
+function Index:close()
+  local job = self.job
+  self.job = nil
+  if job and job.timer then
+    job.timer:stop()
+    job.timer:close()
+  end
 end
 
 --- An empty index for the vault at `root`, a real path.

@@ -158,3 +158,134 @@ T.test("reload leaves files in skipped folders out of the index", function()
   end
   T.eq(vim.tbl_keys(ix.docs), { "target.md" })
 end)
+
+-- Runs a build to completion and returns how often its callback fired. The extra
+-- wait gives a second, wrong call the chance to arrive.
+local function build(ix)
+  local calls, got = 0, nil
+  ix:build(function(built)
+    calls, got = calls + 1, built
+  end)
+  T.eq(calls, 0, "callback must be asynchronous")
+  T.eq(vim.wait(20000, function() return calls > 0 end), true, "build finished")
+  vim.wait(50)
+  T.eq(got == ix, true, "callback argument")
+  return calls
+end
+
+local function many_notes(count)
+  local files = {}
+  for i = 1, count do
+    files[("d%d/n%d.md"):format(i % 20, i)] = "# Note\n[[n1]] #tag\n"
+  end
+  return T.vault(files)
+end
+
+T.test("build indexes a vault and calls back once", function()
+  local root = T.vault({
+    ["a.md"] = "---\naliases: al\n---\n",
+    ["sub/b.md"] = "# B",
+    ["p.png"] = "x",
+    [".obsidian/c.md"] = "# hidden",
+  })
+  local ix = index.new(root, "obsidian")
+  T.eq(build(ix), 1)
+  T.eq(ix.ready, true)
+  T.eq(ix.skipped, 0)
+  local notes = vim.tbl_keys(ix.docs)
+  table.sort(notes)
+  T.eq(notes, { "a.md", "sub/b.md" })
+  T.eq(ix.other, { ["p.png"] = true })
+  T.eq(ix.by_alias, { al = { "a.md" } })
+  T.eq(ix.stats["sub/b.md"].size, 3)
+end)
+
+T.test("build of an empty vault still calls back", function()
+  local ix = index.new(T.vault({}), "obsidian")
+  T.eq(build(ix), 1)
+  T.eq(ix.ready, true)
+end)
+
+T.test("build counts files beyond MAX_FILES in skipped", function()
+  local root = T.vault({ ["a.md"] = "", ["b.md"] = "", ["c.md"] = "", ["d.png"] = "", ["e.png"] = "" })
+  local ix = index.new(root, "obsidian")
+  local max = index.MAX_FILES
+  index.MAX_FILES = 2
+  local ok, err = pcall(build, ix)
+  index.MAX_FILES = max
+  assert(ok, err)
+  T.eq(ix.skipped, 3)
+  T.eq(vim.tbl_count(ix.docs) + vim.tbl_count(ix.other), 2)
+end)
+
+T.test("a file that fails to index is skipped and the build still ends", function()
+  local root = T.vault({ ["a.md"] = "", ["bad.md"] = "", ["c.md"] = "" })
+  local ix = index.new(root, "obsidian")
+  local set = ix.set
+  ix.set = function(self, rel, ...)
+    assert(rel ~= "bad.md", "boom")
+    return set(self, rel, ...)
+  end
+  T.eq(build(ix), 1)
+  T.eq(ix.skipped, 1)
+  T.eq(vim.tbl_count(ix.docs), 2)
+  ix.set = nil
+  ix:reload("bad.md")
+  T.eq(ix.skipped, 0)
+end)
+
+T.test("a second timer keeps ticking during a 2000-file build", function()
+  local ix = index.new(many_notes(2000), "obsidian")
+  local ticks, done = 0, false
+  local ticker = assert(uv.new_timer())
+  ticker:start(1, 1, function()
+    -- Only ticks between the first and the last file say anything about slicing.
+    if next(ix.docs) and not ix.ready then
+      ticks = ticks + 1
+    end
+  end)
+  ix:build(function() done = true end)
+  local finished = vim.wait(20000, function() return done end)
+  ticker:stop()
+  ticker:close()
+  T.eq(finished, true)
+  T.eq(vim.tbl_count(ix.docs), 2000)
+  assert(ticks >= 3, "ticks during build: " .. ticks)
+end)
+
+T.test("close before the listing arrives cancels the build", function()
+  local ix = index.new(many_notes(10), "obsidian")
+  local called = false
+  ix:build(function() called = true end)
+  ix:close()
+  vim.wait(500)
+  T.eq({ called, ix.ready, ix.docs }, { false, false, {} })
+end)
+
+T.test("close stops a running build", function()
+  local ix = index.new(many_notes(2000), "obsidian")
+  local called = false
+  ix:build(function() called = true end)
+  T.eq(vim.wait(20000, function() return next(ix.docs) ~= nil end, 1), true)
+  ix:close()
+  local count = vim.tbl_count(ix.docs)
+  assert(count < 2000, "build ended before close")
+  vim.wait(300)
+  T.eq({ called, ix.ready, vim.tbl_count(ix.docs) }, { false, false, count })
+  ix:close()
+end)
+
+T.test("build keeps unsaved buffer text", function()
+  local root = vim.uv.fs_realpath(T.vault({ ["a.md"] = "# disk" }))
+  local ix = require("rustim.notes.index").new(root, "obsidian")
+  ix:set("a.md", { "# unsaved" }, { dirty = true })
+  local done = false
+  ix:build(function()
+    done = true
+  end)
+  vim.wait(2000, function()
+    return done
+  end)
+  T.eq(done, true)
+  T.eq(ix.docs["a.md"].headings[1].text, "unsaved")
+end)
