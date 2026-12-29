@@ -360,7 +360,8 @@ function M.items(ix, from_rel, line, row, col)
     col = #line
   end
   if ctx.kind == "note" or ctx.kind == "heading" then
-    local suffix = line:sub(col + 1, col + 2) == "]]" and "" or "]]"
+    local next_ch = line:sub(col + 1, col + 1)
+    local suffix = (line:sub(col + 1, col + 2) == "]]" or next_ch == "#" or next_ch == "|") and "" or "]]"
     if ctx.kind == "note" then
       return note_items(ix, ctx, row, col, suffix)
     end
