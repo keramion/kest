@@ -261,7 +261,7 @@ function M.search_opts(ctx)
   end
   return {
     cwd = root,
-    additional_args = { "--no-config" },
+    additional_args = vault.rg_filters(),
   }
 end
 
@@ -308,6 +308,8 @@ local function open_note(root, rel, line, col)
   end
   return true
 end
+
+M.open_note = open_note
 
 local function require_context(ctx, need_rel)
   if not ctx or not ctx.ix then

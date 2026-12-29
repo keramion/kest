@@ -381,14 +381,21 @@ local function list_with_fs_dir(real_root, cb)
   end)
 end
 
-local function rg_argv()
-  local cmd = { "rg", "--no-config", "--no-ignore", "--hidden", "--files", "--null" }
+--- The rg options under which a search sees the files that listing reports.
+---@return string[]
+function M.rg_filters()
+  local args = { "--no-config", "--no-ignore", "--hidden" }
   for _, dir in ipairs(EXCLUDED_DIRS) do
-    cmd[#cmd + 1] = "--glob"
+    args[#args + 1] = "--glob"
     -- Trailing slash skips the folder at any depth without hiding same-named files.
-    cmd[#cmd + 1] = "!" .. dir .. "/"
+    args[#args + 1] = "!" .. dir .. "/"
   end
-  cmd[#cmd + 1] = "--"
+  return args
+end
+
+local function rg_argv()
+  local cmd = vim.list_extend({ "rg" }, M.rg_filters())
+  vim.list_extend(cmd, { "--files", "--null", "--" })
   return cmd
 end
 

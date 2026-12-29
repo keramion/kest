@@ -377,6 +377,16 @@ handlers["textDocument/references"] = function(ix, params)
   return out
 end
 
+-- The re-publishing function of every running server.
+local running = {}
+
+--- Publish the hints of all open notes again, after the index has changed.
+function M.republish()
+  for republish in pairs(running) do
+    republish()
+  end
+end
+
 local function server(ix)
   return function(dispatchers)
     local closing, last_id = false, 0
@@ -406,6 +416,10 @@ local function server(ix)
             return
           end
           cancel(uri)
+          -- A partial index cannot tell that a link leads nowhere.
+          if ix.partial then
+            return
+          end
           -- Nothing announces that the index is done, so look again later.
           if not ix.ready then
             return publish_after(uri, DIAGNOSTIC_DELAY_MS)
@@ -428,9 +442,14 @@ local function server(ix)
       end
     end
 
+    if ix then
+      running[republish] = true
+    end
+
     local function close()
       if not closing then
         closing = true
+        running[republish] = nil
         for uri in pairs(timers) do
           cancel(uri)
         end

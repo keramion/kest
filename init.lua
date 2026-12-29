@@ -15,6 +15,7 @@ require("config.jj").setup()
 require("config.rust_library").setup()
 require("config.ui_select").setup()
 require("config.remote").setup()
+require("rustim.notes").setup()
 
 -- Bootstrap lazy.nvim (stable tag, not HEAD)
 local lazypath = vim.fn.stdpath("data") .. "/lazy/lazy.nvim"

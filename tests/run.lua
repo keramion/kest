@@ -56,6 +56,11 @@ test("all Lua files compile cleanly without syntax errors", function()
       end
     end
   end
+  for name, t in vim.fs.dir(root .. "/lua/rustim", { depth = 5 }) do
+    if t == "file" and name:match("%.lua$") then
+      files[#files + 1] = root .. "/lua/rustim/" .. name
+    end
+  end
   truthy(#files >= 14, "expected at least 14 lua files, found " .. #files)
   for _, f in ipairs(files) do
     local chunk, err = loadfile(f)
