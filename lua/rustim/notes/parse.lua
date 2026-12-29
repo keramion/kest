@@ -79,7 +79,8 @@ local function html_comments_end(line)
   end
 end
 
--- The delimiter that ends a comment block left open by `line`, or nil.
+-- The delimiter that ends a comment block left open by `line`, or nil, and for
+-- `%%` the byte column of its opener.
 -- `%%` also opens after text: its closer looks like its opener, so missing one
 -- opener would invert every later block.
 local function opens_comment(line, profile)
@@ -87,8 +88,9 @@ local function opens_comment(line, profile)
   if not rest then
     return "-->"
   end
-  if open_percent(line:sub(rest + 1), profile) then
-    return "%%"
+  local col = open_percent(line:sub(rest + 1), profile)
+  if col then
+    return "%%", rest + col
   end
 end
 
@@ -364,8 +366,13 @@ function M.lines(src, profile)
           out[i] = entry("fence", "fence", off + content_col(body))
           out[i].lang = lang
         else
-          closer = opens_comment(body, profile)
+          local opener_col
+          closer, opener_col = opens_comment(body, profile)
           out[i] = block_entry(body, off, closer, profile)
+          -- A comment that opens behind text hides only the rest of this line.
+          if opener_col and out[i].ctx == "text" then
+            out[i].hidden_from = off + opener_col
+          end
           if out[i].kind == "item" then
             in_list = true
           elseif out[i].kind ~= "blank" and content_col(body) == 0 then
@@ -391,24 +398,27 @@ end
 
 -- The byte range of a text line that no comment hides. A comment block that
 -- starts or ends inside a line leaves part of that line with ctx "text".
-local function uncommented(line, l, profile)
+local function uncommented(line, l)
   -- Every `>` of the quote prefix comes before `text_col`.
   local _, off = quote_prefix(line, l.quote)
   local first = off + (html_comments_end(line:sub(off + 1)) or 0)
-  local last = open_percent(line:sub(first + 1), profile)
-  return first, last and first + last or #line
+  return first, l.hidden_from or #line
 end
 
 local LINK_KINDS = { wiki = true, embed = true, link = true, image = true }
+
+--- The column where the closing run of `#` of a heading starts, including the
+--- blanks before it, or nil. `from` is the column behind the opening run.
+function M.closing_hashes(line, from)
+  local at = line:find("[ \t]+#+[ \t]*$", from + 1)
+  return at and at - 1
+end
 
 -- What a reader sees of a heading: its content between `from` and `to` without
 -- delimiters, link targets, comments, block ids and escaping backslashes.
 local function visible_text(line, spans, from, to)
   -- A closing run of `#` is part of the heading syntax.
-  local closing = line:find("[ \t]+#+[ \t]*$", from + 1)
-  if closing then
-    to = math.min(to, closing - 1)
-  end
+  to = math.min(to, M.closing_hashes(line, from) or to)
 
   local hidden, literal = {}, {}
   local function mark(set, s, e)
@@ -761,7 +771,7 @@ function M.document(src, profile)
   for i, l in ipairs(M.lines(src, profile)) do
     if l.ctx == "text" then
       local line, row = src[i], i - 1
-      local first, last = uncommented(line, l, profile)
+      local first, last = uncommented(line, l)
       local spans = vim.tbl_filter(function(span)
         return span.s >= first and span.s < last
       end, inline.scan(line, profile))

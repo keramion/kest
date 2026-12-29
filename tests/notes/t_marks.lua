@@ -67,5 +67,128 @@ end)
 T.test("only rows in [first,last) are marked, on any text block", function()
   local lines = { "*a*", "# *b*", "- *c*", "*d*" }
   local got = marks.compute(lines, parse.lines(lines, obsidian), 1, 3, obsidian, { nerd = false, width = 80 })
-  T.eq(got, { hide(2, 3, 1), hide(4, 5, 1), hide(2, 3, 2), hide(4, 5, 2) })
+  T.eq(got, {
+    hide(0, 2, 1),
+    paint(2, 5, "RustimNotesH1", 1),
+    hide(2, 3, 1),
+    hide(4, 5, 1),
+    hide(2, 3, 2),
+    hide(4, 5, 2),
+  })
+end)
+
+local function overlay(col, text, group, row, end_col)
+  return { row or 0, col, { end_col = end_col, virt_text = { { text, group } }, virt_text_pos = "overlay" } }
+end
+
+local function inline_text(col, text, group)
+  return { 0, col, { virt_text = { { text, group } }, virt_text_pos = "inline" } }
+end
+
+local RULE, QUOTE, TASK = "RustimNotesRule", "RustimNotesQuote", "RustimNotesTask"
+local nerd = { nerd = true, width = 4 }
+local narrow = { nerd = false, width = 4 }
+
+for level = 1, 6 do
+  case("heading " .. level, ("#"):rep(level) .. " T", {
+    hide(0, level + 1),
+    paint(level + 1, level + 2, "RustimNotesH" .. level),
+  })
+end
+case("heading hides closing hashes", "  ## a ##", {
+  hide(2, 5),
+  paint(5, 6, "RustimNotesH2"),
+  hide(6, 9),
+})
+case("heading of closing hashes only", "# #", { hide(0, 1), hide(1, 3) })
+case("empty heading", "##", { hide(0, 2) })
+case("seven hashes are text", "####### a", {})
+case("heading keeps inline marks", "# *a*", {
+  hide(0, 2),
+  paint(2, 5, "RustimNotesH1"),
+  hide(2, 3),
+  hide(4, 5),
+})
+
+case("open task", "- [ ] a", { overlay(2, "[ ]", TASK, 0, 5) })
+case("done task", "- [X] a", { overlay(2, "[x]", TASK, 0, 5) })
+case("other task state", "1. [-] a", { overlay(3, "[-]", TASK, 0, 6) })
+case("non-ascii task state", "- [é] a", { overlay(2, "[?]", TASK, 0, 6) })
+case("open task icon", "- [ ]", { overlay(2, "\u{f0131}  ", TASK, 0, 5) }, obsidian, nerd)
+case("done task icon", "- [x]", { overlay(2, "\u{f0132}  ", TASK, 0, 5) }, obsidian, nerd)
+case("other task icon", "- [/]", { overlay(2, "\u{f0856}  ", TASK, 0, 5) }, obsidian, nerd)
+case("no inline marks inside a checkbox", "- [*] a*", { overlay(2, "[*]", TASK, 0, 5) })
+
+case("hr", "***", { overlay(0, "----", RULE) }, obsidian, narrow)
+case("hr with a nerd font", " - - -", { overlay(1, "────", RULE) }, obsidian, nerd)
+
+case("quote", "> a", { overlay(0, "|", QUOTE, 0, 1) })
+case("nested quote", " > > a > b", { overlay(1, "|", QUOTE, 0, 2), overlay(3, "|", QUOTE, 0, 4) })
+case("quote with a nerd font", ">a", { overlay(0, "│", QUOTE, 0, 1) }, obsidian, nerd)
+
+T.test("quote bars run through quoted code", function()
+  T.eq(compute({ "> ```", "> **a**", "> ```" }), {
+    overlay(0, "|", QUOTE, 0, 1),
+    overlay(0, "|", QUOTE, 1, 1),
+    overlay(0, "|", QUOTE, 2, 1),
+  })
+end)
+
+local function callout_marks(e, label_text, type)
+  return {
+    overlay(0, "|", QUOTE, 0, 1),
+    inline_text(2, label_text, "RustimNotesCallout" .. type),
+    hide(2, e),
+  }
+end
+
+case("callout", "> [!tip] x", callout_marks(8, "! Tip", "Tip"))
+case("callout alias", "> [!FAQ]", callout_marks(8, "! Question", "Question"))
+case("unknown callout is a note", "> [!zzz]", callout_marks(8, "! Note", "Note"))
+case("github keeps important apart", "> [!important]", callout_marks(14, "! Important", "Important"), flavor.get("gfm"))
+case("folded callout", "> [!bug]-", callout_marks(9, "! Bug -", "Bug"))
+case("unfolded callout", "> [!bug]+", callout_marks(9, "! Bug +", "Bug"))
+
+T.test("callout icons and fold signs with a nerd font", function()
+  local function text_of(line)
+    return compute({ line }, obsidian, nerd)[2][3].virt_text[1][1]
+  end
+  T.eq(text_of("> [!bug]-"), "\u{f00e4} Bug \u{f0142}")
+  T.eq(text_of("> [!zzz]+"), "\u{f03eb} Note \u{f0140}")
+end)
+
+case("open %% hides the rest", "a %% b **c**", { hide(2, 12) })
+case("marks before an open %% stay", "*a* %% #t", { hide(0, 1), hide(2, 3), hide(4, 9) })
+case("open %% after a list marker", "- %% [x]", { hide(2, 8) })
+case("open %% after a checkbox", "- [ ] %% a", { overlay(2, "[ ]", TASK, 0, 5), hide(6, 10) })
+case("open %% in a heading", "# a %% b #", { hide(0, 2), paint(2, 4, "RustimNotesH1"), hide(4, 10) })
+case("open %% in a quote", "> a %% b", { overlay(0, "|", QUOTE, 0, 1), hide(4, 8) })
+case("a mid-line <!-- is not a comment", "a <!-- b *c*", { hide(9, 10), hide(11, 12) })
+case("%% is text in gfm", "a %% b", {}, flavor.get("gfm"))
+
+T.test("parse records where an open comment hides a line", function()
+  local function from(line)
+    return parse.lines({ line }, obsidian)[1].hidden_from
+  end
+  T.eq(from("a %% b"), 2)
+  T.eq(from("> <!-- x --> a %% b"), 15)
+  T.eq(from("a `%%` b"), nil)
+  T.eq(from("a %%b%% c"), nil)
+  T.eq(from("a <!-- b"), nil)
+  T.eq(from("%% b"), nil)
+end)
+
+T.test("ascii mode draws only ascii", function()
+  local lines = {
+    "# a", "- [é] b", "- [ ] c", "***", "> [!faq]- t", "", "> [!ü]+", "![[n]]", "a %% é",
+  }
+  local got = compute(lines, obsidian, narrow)
+  assert(#got > 0)
+  for _, mark in ipairs(got) do
+    local drawn = mark[3].conceal or ""
+    for _, chunk in ipairs(mark[3].virt_text or {}) do
+      drawn = drawn .. chunk[1]
+    end
+    assert(not drawn:find("[\128-\255]"), drawn)
+  end
 end)
