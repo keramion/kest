@@ -340,3 +340,127 @@ T.test("gfm link supports literal colon after slash and double-encoded dots stay
   T.eq(resolve.link(ix, "a.md", mdlink("sub/a:b.md")), { rel = "sub/a:b.md", others = {} })
   T.eq(resolve.link(ix, "a.md", mdlink("%252e%252e/outside.md")), nil)
 end)
+
+T.test("backlinks finds wiki, embed, md, and self links sorted by rel, line, col", function()
+  local ix = index.new("/vault", "obsidian")
+  ix:set("target.md", {
+    "# Target",
+    "self [[target]] and [again](#target)",
+  })
+  ix:set("b.md", {
+    "first line",
+    "see [[target#Target|shown]] and ![[target]]",
+    "md [go](target.md) and [sec](target.md#target)",
+  })
+  ix:set("a.md", {
+    "[[target]] before [md](target.md)",
+  })
+  ix:set("c.md", {
+    "external [site](https://example.com/target.md) and [[missing]]",
+  })
+
+  T.eq(resolve.backlinks(ix, "target.md"), {
+    { rel = "a.md", line = 0, col = 0, end_col = 10 },
+    { rel = "a.md", line = 0, col = 18, end_col = 33 },
+    { rel = "b.md", line = 1, col = 4, end_col = 27 },
+    { rel = "b.md", line = 1, col = 32, end_col = 43 },
+    { rel = "b.md", line = 2, col = 3, end_col = 18 },
+    { rel = "b.md", line = 2, col = 23, end_col = 46 },
+    { rel = "target.md", line = 1, col = 5, end_col = 15 },
+    { rel = "target.md", line = 1, col = 20, end_col = 36 },
+  })
+end)
+
+T.test("backlinks works with gfm markdown links", function()
+  local ix = index.new("/vault", "gfm")
+  ix:set("docs/target.md", { "# Target" })
+  ix:set("docs/sub/child.md", { "see [up](../target.md#target)" })
+  ix:set("docs/other.md", { "wiki [[target]] is literal in gfm" })
+  ix:set("root.md", { "[abs](/docs/target.md)" })
+
+  T.eq(resolve.backlinks(ix, "docs/target.md"), {
+    { rel = "docs/sub/child.md", line = 0, col = 4, end_col = 29 },
+    { rel = "root.md", line = 0, col = 0, end_col = 22 },
+  })
+end)
+
+T.test("backlinks excludes unrelated same-basename links", function()
+  local ix = index.new("/vault", "obsidian")
+  ix:set("a/note.md", { "# A" })
+  ix:set("b/note.md", { "# B" })
+  ix:set("a/from.md", { "[[note]]" })
+  ix:set("b/from.md", { "[[note]]" })
+  ix:set("c/from.md", { "[[a/note]] and [[note]]" })
+
+  -- From a/from.md and c/from.md ("a/note" and "note" since a/note.md < b/note.md).
+  T.eq(resolve.backlinks(ix, "a/note.md"), {
+    { rel = "a/from.md", line = 0, col = 0, end_col = 8 },
+    { rel = "c/from.md", line = 0, col = 0, end_col = 10 },
+    { rel = "c/from.md", line = 0, col = 15, end_col = 23 },
+  })
+  -- Only b/from.md resolves to b/note.md; a/from.md and c/from.md do not.
+  T.eq(resolve.backlinks(ix, "b/note.md"), {
+    { rel = "b/from.md", line = 0, col = 0, end_col = 8 },
+  })
+end)
+
+T.test("backlinks includes self link only once and reflects index changes without caching", function()
+  local ix = index.new("/vault", "obsidian")
+  ix:set("self.md", { "link to [[self]]" })
+
+  T.eq(resolve.backlinks(ix, "self.md"), {
+    { rel = "self.md", line = 0, col = 8, end_col = 16 },
+  })
+
+  ix:set("added.md", { "new [[self]]" })
+  T.eq(resolve.backlinks(ix, "self.md"), {
+    { rel = "added.md", line = 0, col = 4, end_col = 12 },
+    { rel = "self.md", line = 0, col = 8, end_col = 16 },
+  })
+
+  ix:remove("added.md")
+  T.eq(resolve.backlinks(ix, "self.md"), {
+    { rel = "self.md", line = 0, col = 8, end_col = 16 },
+  })
+end)
+
+T.test("backlinks handles nil/empty/missing targets and multi-line ordering", function()
+  local ix = index.new("/vault", "obsidian")
+  ix:set("t.md", { "# T" })
+  ix:set("m.md", {
+    "[[t]]",
+    "",
+    "x [[t]]",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "[[t]]",
+  })
+
+  T.eq(resolve.backlinks(ix, nil), {})
+  T.eq(resolve.backlinks(ix, ""), {})
+  T.eq(resolve.backlinks(ix, "none.md"), {})
+  T.eq(resolve.backlinks(ix, "t.md"), {
+    { rel = "m.md", line = 0, col = 0, end_col = 5 },
+    { rel = "m.md", line = 2, col = 2, end_col = 7 },
+    { rel = "m.md", line = 10, col = 0, end_col = 5 },
+  })
+end)
+
+T.test("backlinks finds alias links and attachment embeds", function()
+  local ix = index.new("/vault", "obsidian")
+  ix:set("notes/real.md", { "---", "aliases: [My Alias]", "---", "# Real" })
+  ix:set("from.md", { "[[my alias]] and ![[pic.png]]" })
+  ix:add_other("pic.png")
+
+  T.eq(resolve.backlinks(ix, "notes/real.md"), {
+    { rel = "from.md", line = 0, col = 0, end_col = 12 },
+  })
+  T.eq(resolve.backlinks(ix, "pic.png"), {
+    { rel = "from.md", line = 0, col = 17, end_col = 29 },
+  })
+end)
