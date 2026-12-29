@@ -111,36 +111,6 @@ local function split_segs(rel)
   return segs
 end
 
--- Mirrors resolve.lua's path normalization so rename can tell direct relative
--- markdown links apart from obsidian wiki fallbacks.
-local function normalize_md_path(from_rel, decoded)
-  if decoded:sub(-1) == "/" then
-    return nil
-  end
-  local parts = {}
-  local rest
-  if decoded:sub(1, 1) == "/" then
-    rest = decoded:sub(2)
-  else
-    rest = decoded
-    local from_dir = vim.fs.dirname(from_rel)
-    if from_dir and from_dir ~= "." then
-      parts = split_segs(from_dir)
-    end
-  end
-  for seg in rest:gmatch("[^/]+") do
-    if seg == ".." then
-      if not parts[1] then
-        return nil
-      end
-      parts[#parts] = nil
-    elseif seg ~= "." then
-      parts[#parts + 1] = seg
-    end
-  end
-  return parts[1] and table.concat(parts, "/") or nil
-end
-
 local function relative_path(from_rel, to_rel)
   local from_dir = vim.fs.dirname(from_rel)
   local from_segs = (from_dir and from_dir ~= ".") and split_segs(from_dir) or {}
@@ -548,7 +518,7 @@ local function plan_note(ix, req)
         local decoded = percent_decode(span.target)
         if decoded:sub(1, 1) ~= "/" then
           local hit = resolve.link(ix, clean_from, span)
-          if hit and hit.rel ~= clean_from and normalize_md_path(clean_from, decoded) == hit.rel then
+          if hit and hit.rel ~= clean_from and resolve.md_path(clean_from, decoded) == hit.rel then
             if not moved_lines then
               local rerr
               moved_lines, rerr = read_note_lines(ix, clean_from)
@@ -692,7 +662,7 @@ local function plan_heading(ix, req)
           elseif span.kind == "link" or span.kind == "image" then
             local decoded_target = percent_decode(span.target or "")
             local uses_slug = (not span.target or span.target == "")
-              or (normalize_md_path(rel, decoded_target) == clean_rel)
+              or (resolve.md_path(rel, decoded_target) == clean_rel)
             if uses_slug then
               local new_slug = slug_map[text.fold(percent_decode(span.anchor))]
               if new_slug and new_slug ~= "" then

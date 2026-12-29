@@ -199,14 +199,10 @@ end
 local function missing_note(ix, from, span)
   local rel = span.target
   if span.kind == "link" or span.kind == "image" then
-    rel = vim.uri_decode(rel)
-    local dir = vim.fs.dirname(from)
-    if vim.startswith(rel, "/") then
-      rel = rel:sub(2)
-    elseif dir ~= "." then
-      rel = dir .. "/" .. rel
+    rel = resolve.md_path(from, vim.uri_decode(rel))
+    if not rel or rel == "" then
+      return nil
     end
-    rel = vim.fs.normalize(rel, { expand_env = false })
   end
   local ext = rel:match("%.([^./]+)$")
   if ext ~= "md" then
