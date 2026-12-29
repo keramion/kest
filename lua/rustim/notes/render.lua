@@ -47,9 +47,9 @@ local GROUPS = {
   CalloutCaution = "DiagnosticError",
 }
 
--- Per buffer: profile, enabled, the window options found before the first
--- change, the parse cache, what the current marks were drawn from and whether
--- the size notice was given.
+-- Per buffer: profile, enabled, the parse cache, what the current marks were
+-- drawn from and whether the size notice was given. `saved[win]` holds what a
+-- window had before rendering, or false once that was given back.
 local states = {}
 local pending = false
 local is_set_up = false
@@ -79,6 +79,17 @@ local function set_options(win, values)
   end
 end
 
+-- What `win` had before rendering. A window new to the buffer copies the options
+-- another one has for it, so finding our own values there says nothing about the
+-- user's, and the global ones stand in.
+local function earlier_options(state, win, applied_before)
+  local current = { conceallevel = vim.wo[win][0].conceallevel, concealcursor = vim.wo[win][0].concealcursor }
+  if applied_before and state.saved[win] == nil and vim.deep_equal(current, CONCEAL) then
+    return { conceallevel = vim.go.conceallevel, concealcursor = vim.go.concealcursor }
+  end
+  return current
+end
+
 -- Brings the options of every window showing `buf` in line with its state.
 local function sync(buf)
   local state = states[buf]
@@ -88,13 +99,21 @@ local function sync(buf)
     vim.notify(("Notes: rendering is off above %d lines"):format(MAX_LINES), vim.log.levels.INFO)
   end
   local on = active(buf) ~= nil
+  local applied_before = next(state.saved) ~= nil
   for _, win in ipairs(vim.fn.win_findbuf(buf)) do
+    local saved = state.saved[win]
     if on then
-      state.original = state.original
-        or { conceallevel = vim.wo[win][0].conceallevel, concealcursor = vim.wo[win][0].concealcursor }
+      state.saved[win] = saved or earlier_options(state, win, applied_before)
       set_options(win, CONCEAL)
-    elseif state.original then
-      set_options(win, state.original)
+    else
+      if saved == nil and applied_before then
+        saved = earlier_options(state, win, applied_before)
+      end
+      if saved then
+        set_options(win, saved)
+        -- From now on the options of this window are the user's own.
+        state.saved[win] = false
+      end
     end
   end
 end
@@ -313,7 +332,7 @@ function M.attach(buf, profile)
   buf = resolve_buf(buf)
   local state = states[buf]
   if not state then
-    state = { enabled = true }
+    state = { enabled = true, saved = {} }
     states[buf] = state
   elseif state.detached then
     state.enabled, state.detached = true, false

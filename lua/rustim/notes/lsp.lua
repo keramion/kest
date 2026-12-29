@@ -199,7 +199,12 @@ end
 local function missing_note(ix, from, span)
   local rel = span.target
   if span.kind == "link" or span.kind == "image" then
-    rel = resolve.md_path(from, vim.uri_decode(rel))
+    local decoded = vim.uri_decode(rel)
+    -- No file name holds NUL, and Vim functions fail on a string that does.
+    if decoded:find("%z") then
+      return nil
+    end
+    rel = resolve.md_path(from, decoded)
     if not rel or rel == "" then
       return nil
     end
@@ -258,11 +263,14 @@ handlers["textDocument/completion"] = function(ix, params)
     return {}
   end
   local row, col = params.position.line, params.position.character
-  local lines = vim.api.nvim_buf_get_lines(buf, 0, row + 1, false)
+  -- The whole buffer, because frontmatter only counts once its closing line is
+  -- seen.
+  local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
   -- `complete.items` sees one line, which cannot tell that it is inside a block.
   -- Frontmatter stays in: its properties hold links and tags.
-  local ctx = parse.lines(lines, flavor.get(ix.flavor))[row + 1].ctx
-  if ctx ~= "text" and ctx ~= "front" then
+  local block = parse.lines(lines, flavor.get(ix.flavor))[row + 1]
+  -- A request can name a line that the buffer no longer has.
+  if not block or (block.ctx ~= "text" and block.ctx ~= "front") then
     return {}
   end
   return complete.items(ix, rel_of(ix.root, buf), lines[row + 1], row, col)
@@ -405,6 +413,11 @@ local function server(ix)
 
     local function publish_after(uri, delay)
       cancel(uri)
+      -- Requests already queued and late notifications still arrive after the
+      -- server has closed, when nothing would stop a new timer.
+      if closing then
+        return
+      end
       local timer = assert(vim.uv.new_timer())
       timers[uri] = timer
       timer:start(

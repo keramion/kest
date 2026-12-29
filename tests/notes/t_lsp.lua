@@ -519,3 +519,65 @@ T.test("creating is refused outside the root and in hidden or skipped folders", 
     T.eq(vim.fn.readfile(root .. "/a.md"), { "x" })
   end)
 end)
+
+T.test("codeAction rejects percent-encoded NUL links without error", function()
+  with_client({ ["a.md"] = "[z](%00.md)" }, nil, function(client, buf)
+    T.eq(actions(client, buf, 0, 0, 0, 11), {})
+  end)
+end)
+
+T.test("completion returns an empty list for an out-of-range line", function()
+  with_client({ ["a.md"] = "[[b", ["b.md"] = "x" }, nil, function(client, buf)
+    T.eq(request(client, buf, "textDocument/completion", 99, 0), {})
+  end)
+end)
+
+T.test("completion works inside frontmatter containing %% or fences", function()
+  local files = { ["a.md"] = "---\n%%\n[[be\n---\n", ["beta.md"] = "x" }
+  with_client(files, nil, function(client, buf)
+    T.eq(#request(client, buf, "textDocument/completion", 2, 4), 1)
+    vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "---", "```", "[[be", "---" })
+    T.eq(#request(client, buf, "textDocument/completion", 2, 4), 1)
+  end)
+end)
+
+-- The server is driven directly, because a real client sends nothing after terminate.
+T.test("the server spawns no timers after terminate", function()
+  local root = T.vault({ ["a.md"] = "[[nope]]" })
+  local ix = index.new(root, "obsidian")
+  local buf = open(root .. "/a.md")
+  local orig_start, orig_new_timer = vim.lsp.start, vim.uv.new_timer
+  local captured, timers = nil, {}
+  vim.lsp.start = function(cfg)
+    captured = cfg
+    return 1
+  end
+  local ok, err = pcall(function()
+    lsp.start(buf, ix, root)
+    vim.uv.new_timer = function()
+      local timer = orig_new_timer()
+      timers[#timers + 1] = timer
+      return timer
+    end
+    local srv = captured.cmd({ notification = function() end, on_exit = function() end })
+    srv.terminate()
+    srv.notify("textDocument/didOpen", { textDocument = { uri = vim.uri_from_bufnr(buf) } })
+    vim.wait(450)
+    local alive = 0
+    for _, timer in ipairs(timers) do
+      if not timer:is_closing() then
+        alive = alive + 1
+      end
+    end
+    T.eq(alive, 0, "timer remained active after terminate")
+  end)
+  vim.lsp.start, vim.uv.new_timer = orig_start, orig_new_timer
+  for _, timer in ipairs(timers) do
+    if not timer:is_closing() then
+      timer:stop()
+      timer:close()
+    end
+  end
+  vim.api.nvim_buf_delete(buf, { force = true })
+  assert(ok, err)
+end)

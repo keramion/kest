@@ -353,3 +353,46 @@ T.test("a drawn table lines up on screen", function()
   })
   vim.api.nvim_buf_delete(buf, { force = true })
 end)
+
+local function screen_row(line, profile, opts)
+  local buf = vim.api.nvim_create_buf(false, true)
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, { line })
+  vim.api.nvim_set_current_buf(buf)
+  vim.wo.conceallevel, vim.wo.concealcursor, vim.wo.wrap = 2, "n", false
+  local ns = vim.api.nvim_create_namespace("t_marks_row")
+  for _, mark in ipairs(compute({ line }, profile, opts)) do
+    vim.api.nvim_buf_set_extmark(buf, ns, mark[1], mark[2], mark[3])
+  end
+  vim.cmd("redraw!")
+  local chars = {}
+  for col = 1, 30 do
+    chars[#chars + 1] = vim.fn.screenstring(1, col)
+  end
+  vim.api.nvim_buf_delete(buf, { force = true })
+  return (table.concat(chars):gsub(" +$", ""))
+end
+
+T.test("a link, image or mark is never concealed to nothing", function()
+  local cases = {
+    { "[%%x%%](a.md)", obsidian },
+    { "[[a|%%x%%]]", obsidian },
+    { "[<!--x-->](a.md)", flavor.get("gfm") },
+    { "![%%x%%](a.png)", obsidian },
+    { "==%%x%%==", obsidian },
+  }
+  for _, c in ipairs(cases) do
+    T.eq(screen_row(c[1], c[2], narrow), c[1])
+  end
+end)
+
+T.test("a construct left as written still lets its wrapper be drawn", function()
+  T.eq(screen_row("**==%%x%%==**", obsidian, narrow), "==%%x%%==")
+  T.eq(shown({ "| [%%x%%](a) |", "|---|" })[1], "| [%%x%%](a) |")
+end)
+
+T.test("wide-character task states are concealed with their whole brackets", function()
+  T.eq(screen_row("- [日] hi", obsidian, narrow), "- [?] hi")
+  T.eq(screen_row("- [😀] hi", obsidian, narrow), "- [?] hi")
+  local nerd_row = screen_row("- [日] hi", obsidian, nerd)
+  assert(not nerd_row:find("]", 1, true), "stray closing bracket left visible: " .. nerd_row)
+end)
