@@ -257,3 +257,214 @@ T.test("local_path refuses paths under stdpath run/state rustim-remote", functio
     T.eq(vault.local_path(buf), assert(uv.fs_realpath(state_base)) .. "/rustim-remote-extra/ok.md")
   end)
 end)
+
+local function read_raw(path)
+  local fd = assert(uv.fs_open(path, "r", 0))
+  local st = assert(uv.fs_fstat(fd))
+  local data = st.size > 0 and assert(uv.fs_read(fd, st.size, 0)) or ""
+  assert(uv.fs_close(fd))
+  return data
+end
+
+local function with_cfg(g_val, env_val, fn)
+  local old_g = vim.g.rustim_notes
+  local old_env = vim.env.RUSTIM_NOTES_VAULT
+  vim.g.rustim_notes = g_val
+  vim.env.RUSTIM_NOTES_VAULT = env_val
+  local ok, err = pcall(fn)
+  vim.g.rustim_notes = old_g
+  vim.env.RUSTIM_NOTES_VAULT = old_env
+  if not ok then error(err, 0) end
+end
+
+T.test("root_for returns realpath root and flavor from flavor.detect", function()
+  local obs = T.vault({ [".obsidian/app.json"] = "{}", ["notes/a.md"] = "hi" })
+  local gfm = T.vault({ [".git/HEAD"] = "ref: refs/heads/main\n", ["docs/b.md"] = "hi" })
+  local link_parent = T.vault({})
+  local obs_link = link_parent .. "/obs_link"
+  symlink(obs, obs_link)
+
+  T.eq(vault.root_for(obs .. "/notes/a.md"), { root = obs, flavor = "obsidian" })
+  T.eq(vault.root_for(obs .. "/missing/deep/new.md"), { root = obs, flavor = "obsidian" })
+  T.eq(vault.root_for(obs_link .. "/notes/a.md"), { root = obs, flavor = "obsidian" })
+  T.eq(vault.root_for(gfm .. "/docs/b.md"), { root = gfm, flavor = "gfm" })
+end)
+
+T.test("root_for returns nil without a marker or for invalid input", function()
+  local plain = T.vault({ ["a.md"] = "no marker" })
+  T.eq(vault.root_for(plain .. "/a.md"), nil)
+  T.eq(vault.root_for(""), nil)
+  T.eq(vault.root_for(nil), nil)
+end)
+
+T.test("write_new creates new file and missing nested folders", function()
+  local root = T.vault({})
+  local ok, err = vault.write_new(root, "top.md", "hello\n")
+  T.eq(ok, true)
+  T.eq(err, nil)
+  T.eq(read_raw(root .. "/top.md"), "hello\n")
+
+  local nok, nerr = vault.write_new(root, "sub/deep/note.md", "# Title\n")
+  T.eq(nok, true)
+  T.eq(nerr, nil)
+  T.eq(read_raw(root .. "/sub/deep/note.md"), "# Title\n")
+
+  local eok, eerr = vault.write_new(root, "empty.md", "")
+  T.eq(eok, true)
+  T.eq(eerr, nil)
+  T.eq(read_raw(root .. "/empty.md"), "")
+end)
+
+T.test("write_new refuses to overwrite existing files or targets of internal symlinks", function()
+  local root = T.vault({ ["existing.md"] = "keep me" })
+  symlink(root .. "/existing.md", root .. "/alias.md")
+
+  local ok, err = vault.write_new(root, "existing.md", "overwrite")
+  T.eq(ok, false)
+  T.eq(type(err), "string")
+  T.eq(read_raw(root .. "/existing.md"), "keep me")
+
+  local aok, aerr = vault.write_new(root, "alias.md", "overwrite")
+  T.eq(aok, false)
+  T.eq(type(aerr), "string")
+  T.eq(read_raw(root .. "/existing.md"), "keep me")
+end)
+
+T.test("write_new refuses symlinked parent pointing outside vault", function()
+  local root = T.vault({})
+  local outside = T.vault({})
+  symlink(outside, root .. "/escape_dir")
+
+  local ok, err = vault.write_new(root, "escape_dir/new.md", "bad")
+  T.eq(ok, false)
+  T.eq(type(err), "string")
+  T.eq(uv.fs_stat(outside .. "/new.md"), nil)
+
+  local nok, nerr = vault.write_new(root, "escape_dir/nested/new.md", "bad")
+  T.eq(nok, false)
+  T.eq(type(nerr), "string")
+  T.eq(uv.fs_stat(outside .. "/nested"), nil)
+end)
+
+T.test("write_new refuses invalid targets without creating folders", function()
+  local root = T.vault({ [".obsidian/app.json"] = "{}", ["blocker"] = "file" })
+  symlink(root .. "/.obsidian", root .. "/obs_alias")
+
+  for _, rel in ipairs({
+    ".obsidian/new.md",
+    "sub/.hidden/new.md",
+    "obs_alias/new.md",
+    "sub/note.txt",
+    "../outside.md",
+    "blocker/child.md",
+  }) do
+    local ok, err = vault.write_new(root, rel, "x")
+    T.eq(ok, false, "expected failure for " .. rel)
+    T.eq(type(err), "string", "expected error string for " .. rel)
+  end
+  T.eq(uv.fs_stat(root .. "/sub"), nil)
+  T.eq(uv.fs_stat(root .. "/.obsidian/new.md"), nil)
+end)
+
+T.test("write_new creates nested file inside valid internal symlink parent", function()
+  local root = T.vault({ ["real/keep.md"] = "ok" })
+  symlink(root .. "/real", root .. "/dir_alias")
+
+  local ok, err = vault.write_new(root, "dir_alias/nested/created.md", "inside")
+  T.eq(ok, true)
+  T.eq(err, nil)
+  T.eq(read_raw(root .. "/real/nested/created.md"), "inside")
+end)
+
+T.test("configured handles disabled, empty, non-table, table, and invalid vault forms", function()
+  local root = T.vault({ ["a.md"] = "ok" })
+  local file = root .. "/a.md"
+  local missing = root .. "/does-not-exist"
+
+  with_cfg(nil, nil, function()
+    T.eq(vault.configured(), { enabled = true, vault = nil })
+  end)
+  with_cfg(false, nil, function()
+    T.eq(vault.configured(), { enabled = false, vault = nil })
+  end)
+  with_cfg(false, root, function()
+    T.eq(vault.configured(), { enabled = false, vault = nil })
+  end)
+  with_cfg(true, nil, function()
+    T.eq(vault.configured(), { enabled = true, vault = nil })
+  end)
+  with_cfg("bad", nil, function()
+    T.eq(vault.configured(), { enabled = true, vault = nil })
+  end)
+  with_cfg(42, nil, function()
+    T.eq(vault.configured(), { enabled = true, vault = nil })
+  end)
+  with_cfg({}, nil, function()
+    T.eq(vault.configured(), { enabled = true, vault = nil })
+  end)
+  with_cfg({ vault = root }, nil, function()
+    T.eq(vault.configured(), { enabled = true, vault = root })
+  end)
+  with_cfg({ vault = file }, nil, function()
+    T.eq(vault.configured(), { enabled = true, vault = nil })
+  end)
+  with_cfg({ vault = missing }, nil, function()
+    T.eq(vault.configured(), { enabled = true, vault = nil })
+  end)
+  with_cfg({ vault = 123 }, nil, function()
+    T.eq(vault.configured(), { enabled = true, vault = nil })
+  end)
+end)
+
+T.test("configured lets RUSTIM_NOTES_VAULT win and expands env and tilde", function()
+  local table_vault = T.vault({ ["t.md"] = "table" })
+  local env_vault = T.vault({ ["e.md"] = "env" })
+  local link_parent = T.vault({})
+  local env_link = link_parent .. "/env_link"
+  symlink(env_vault, env_link)
+
+  with_cfg({ vault = table_vault }, env_vault, function()
+    T.eq(vault.configured(), { enabled = true, vault = env_vault })
+  end)
+  -- An invalid env override must still win instead of falling back to the table.
+  with_cfg({ vault = table_vault }, env_vault .. "/missing", function()
+    T.eq(vault.configured(), { enabled = true, vault = nil })
+  end)
+  with_cfg({ vault = table_vault }, "", function()
+    T.eq(vault.configured(), { enabled = true, vault = table_vault })
+  end)
+  with_cfg({ vault = table_vault }, env_link, function()
+    T.eq(vault.configured(), { enabled = true, vault = env_vault })
+  end)
+
+  local old_extra = vim.env.RUSTIM_NOTES_TEST_DIR
+  vim.env.RUSTIM_NOTES_TEST_DIR = env_vault
+  local ok1, err1 = pcall(function()
+    with_cfg({}, "$RUSTIM_NOTES_TEST_DIR", function()
+      T.eq(vault.configured(), { enabled = true, vault = env_vault })
+    end)
+  end)
+  vim.env.RUSTIM_NOTES_TEST_DIR = old_extra
+  if not ok1 then error(err1, 0) end
+
+  local fake_home = T.vault({ ["myvault/a.md"] = "ok" })
+  local old_home = vim.env.HOME
+  vim.env.HOME = fake_home
+  local ok2, err2 = pcall(function()
+    with_cfg({ vault = "~/myvault" }, nil, function()
+      T.eq(vault.configured(), { enabled = true, vault = fake_home .. "/myvault" })
+    end)
+  end)
+  vim.env.HOME = old_home
+  if not ok2 then error(err2, 0) end
+end)
+
+T.test("a backtick vault setting is never handed to the shell", function()
+  local root = T.vault({})
+  local marker = root .. "/ran"
+  vim.g.rustim_notes = { vault = "`touch " .. marker .. "`" }
+  local configured = vault.configured()
+  vim.g.rustim_notes = nil
+  T.eq(configured.vault, nil)
+  T.eq(vim.uv.fs_stat(marker), nil)
+end)
