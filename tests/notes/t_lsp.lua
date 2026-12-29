@@ -237,11 +237,12 @@ end)
 
 T.test("a method without a handler gets an empty reply", function()
   with_client({ ["a.md"] = "x" }, nil, function(client, buf)
-    local results = assert(vim.lsp.buf_request_sync(buf, "textDocument/completion", {
+    -- Asked of the client directly, which also sends what was not advertised.
+    local reply = assert(client:request_sync("textDocument/signatureHelp", {
       textDocument = { uri = vim.uri_from_bufnr(buf) },
       position = { line = 0, character = 0 },
-    }, 2000))
-    T.eq(results[client.id].result, nil)
+    }, 2000, buf))
+    T.eq({ reply.err, reply.result }, {})
     T.eq(client.requests, {})
   end)
 end)
@@ -366,5 +367,147 @@ T.test("hover cuts long lines at a character boundary", function()
     vim.fn.bufload(target)
     T.eq(hover(client, buf, 0, 2).value, expected)
     vim.api.nvim_buf_delete(target, { force = true })
+  end)
+end)
+
+T.test("completion replies with the items for the unsaved line", function()
+  with_client({ ["a.md"] = "plain", ["sub/beta.md"] = "x" }, nil, function(client, buf)
+    vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "", "é [[be" })
+    local items = request(client, buf, "textDocument/completion", 1, 7)
+    T.eq(#items, 1)
+    T.eq(items[1].label, "beta")
+    T.eq(items[1].textEdit, {
+      range = { start = { line = 1, character = 5 }, ["end"] = { line = 1, character = 7 } },
+      newText = "beta]]",
+    })
+    T.eq(request(client, buf, "textDocument/completion", 0, 0), {})
+    T.eq(client.requests, {})
+  end)
+end)
+
+local function create(client, buf, rel)
+  return assert(client:request_sync("workspace/executeCommand", {
+    command = "rustim_notes.createNote",
+    arguments = { rel },
+  }, 2000, buf))
+end
+
+T.test("without an index completion is empty and nothing can be created", function()
+  local root = T.vault({ ["a.md"] = "[[b" })
+  local buf = open(root .. "/a.md")
+  local client = attach(buf, nil, root)
+  T.eq(request(client, buf, "textDocument/completion", 0, 3), {})
+  assert(create(client, buf, "b.md").err, "created without an index")
+  T.eq(vim.uv.fs_stat(root .. "/b.md"), nil)
+  stop(client)
+  vim.api.nvim_buf_delete(buf, { force = true })
+end)
+
+local function actions(client, buf, row, col, end_row, end_col)
+  local results = assert(vim.lsp.buf_request_sync(buf, "textDocument/codeAction", {
+    textDocument = { uri = vim.uri_from_bufnr(buf) },
+    range = {
+      start = { line = row, character = col },
+      ["end"] = { line = end_row or row, character = end_col or col },
+    },
+    context = { diagnostics = {} },
+  }, 2000))
+  local reply = assert(results[client.id], "no reply")
+  assert(not reply.err and not reply.error, vim.inspect(reply))
+  return reply.result
+end
+
+local function titles(list)
+  return vim.tbl_map(function(a)
+    return a.title
+  end, list)
+end
+
+T.test("the action creates the note, indexes it and drops the hints", function()
+  with_client({ ["a.md"] = "é [[new]] [[new|again]]" }, nil, function(client, buf, root, ix)
+    T.eq(client.server_capabilities.codeActionProvider, { codeActionKinds = { "quickfix" } })
+    T.eq(client.server_capabilities.executeCommandProvider, { commands = { "rustim_notes.createNote" } })
+    wait_hints(buf, {
+      { 0, 3, 10, HINT, "Unresolved link" },
+      { 0, 11, 24, HINT, "Unresolved link" },
+    })
+    local list = actions(client, buf, 0, 5)
+    T.eq(titles(list), { "Create note new.md" })
+    T.eq(list[1].kind, "quickfix")
+    T.eq(list[1].diagnostics[1].range.start, { line = 0, character = 3 })
+    -- The same way `vim.lsp.buf.code_action` runs it.
+    client:exec_cmd(list[1].command, { bufnr = buf })
+    wait_hints(buf, {})
+    assert(vim.uv.fs_stat(root .. "/new.md"), "not created")
+    assert(ix.docs["new.md"], "not indexed")
+    T.eq(actions(client, buf, 0, 5), {})
+    T.eq(client.requests, {})
+  end)
+end)
+
+T.test("the action republishes every open note", function()
+  local files = { ["a.md"] = "[[new]]", ["b.md"] = "[[new]]" }
+  with_client(files, nil, function(client, buf, root)
+    local other = open(root .. "/b.md")
+    vim.lsp.buf_attach_client(other, client.id)
+    local broken = { { 0, 0, 7, HINT, "Unresolved link" } }
+    wait_hints(buf, broken)
+    wait_hints(other, broken)
+    T.eq(create(client, buf, "new.md").err, nil)
+    wait_hints(buf, {})
+    wait_hints(other, {})
+    vim.api.nvim_buf_delete(other, { force = true })
+  end)
+end)
+
+T.test("the new note is where the link points, folders included", function()
+  local files = { ["a.md"] = "x", ["sub/c.md"] = "[[deep/w]] [m](my%20n.md) [u](../up.md) ![[v1.2]]" }
+  with_client(files, nil, function(client, _, root)
+    local buf = open(root .. "/sub/c.md")
+    vim.lsp.buf_attach_client(buf, client.id)
+    local list = actions(client, buf, 0, 0, 0, 60)
+    T.eq(titles(list), {
+      "Create note deep/w.md",
+      "Create note sub/my n.md",
+      "Create note up.md",
+      "Create note v1.2.md",
+    })
+    for _, action in ipairs(list) do
+      T.eq(create(client, buf, action.command.arguments[1]).err, nil)
+    end
+    wait_hints(buf, {})
+    vim.api.nvim_buf_delete(buf, { force = true })
+  end)
+end)
+
+T.test("no action for links that a new note could not satisfy", function()
+  local note = "[[p.png]] [a](../out.md) [b](.hidden/n.md) [[.obsidian/n]] [[node_modules/n]]\n"
+    .. "[w](https://a.example) `[[code]]` plain [[../out]] [c](pic.jpg)"
+  with_client({ ["a.md"] = note }, nil, function(client, buf)
+    T.eq(actions(client, buf, 0, 0, 1, 60), {})
+  end)
+  -- GitHub links name the file exactly.
+  with_client({ ["a.md"] = "[x](gone)" }, "gfm", function(client, buf)
+    T.eq(actions(client, buf, 0, 1), {})
+  end)
+end)
+
+T.test("creating is refused outside the root and in hidden or skipped folders", function()
+  local outside = T.vault({ ["keep.md"] = "kept" })
+  with_client({ ["a.md"] = "x" }, nil, function(client, buf, root)
+    assert(vim.uv.fs_symlink(outside, root .. "/link"))
+    local refused = {
+      "../escape.md", outside .. "/abs.md", "link/n.md", ".obsidian/n.md",
+      "node_modules/n.md", "n.txt", "a.md",
+    }
+    for _, rel in ipairs(refused) do
+      assert(create(client, buf, rel).err, "not refused: " .. rel)
+    end
+    T.eq(vim.uv.fs_stat(vim.fs.dirname(root) .. "/escape.md"), nil)
+    T.eq(vim.uv.fs_stat(outside .. "/abs.md"), nil)
+    T.eq(vim.uv.fs_stat(outside .. "/n.md"), nil)
+    T.eq(vim.uv.fs_stat(root .. "/.obsidian"), nil)
+    T.eq(vim.uv.fs_stat(root .. "/node_modules"), nil)
+    T.eq(vim.fn.readfile(root .. "/a.md"), { "x" })
   end)
 end)
