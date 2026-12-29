@@ -113,6 +113,128 @@ T.test("an image inside a link resolves to the innermost target", function()
   end)
 end)
 
+local function request(client, buf, method, row, col)
+  local results = assert(vim.lsp.buf_request_sync(buf, method, {
+    textDocument = { uri = vim.uri_from_bufnr(buf) },
+    position = { line = row, character = col },
+    context = { includeDeclaration = true },
+  }, 2000))
+  local reply = assert(results[client.id], "no reply")
+  assert(not reply.err and not reply.error, vim.inspect(reply))
+  return reply.result
+end
+
+local function hover(client, buf, row, col)
+  local result = request(client, buf, "textDocument/hover", row, col)
+  return result and result.contents
+end
+
+local function references(client, buf, row, col)
+  return request(client, buf, "textDocument/references", row, col)
+end
+
+local function reference(root, rel, line, col, end_col)
+  return {
+    uri = vim.uri_from_fname(root .. "/" .. rel),
+    range = { start = { line = line, character = col }, ["end"] = { line = line, character = end_col } },
+  }
+end
+
+local function numbered(count)
+  local lines = {}
+  for i = 1, count do
+    lines[i] = "line " .. i
+  end
+  return lines
+end
+
+T.test("initialize announces hover and references", function()
+  with_client({ ["a.md"] = "x" }, nil, function(client)
+    T.eq(client.server_capabilities.hoverProvider, true)
+    T.eq(client.server_capabilities.referencesProvider, true)
+  end)
+end)
+
+T.test("hover shows the first 20 lines of the target", function()
+  local files = { ["a.md"] = "see [[b]]", ["b.md"] = table.concat(numbered(25), "\n") }
+  with_client(files, nil, function(client, buf)
+    T.eq(hover(client, buf, 0, 6), { kind = "markdown", value = table.concat(numbered(20), "\n") })
+    T.eq(client.requests, {})
+  end)
+end)
+
+T.test("hover on an anchor starts at the anchored line", function()
+  local files = { ["a.md"] = "[[b#Two]]", ["b.md"] = "# One\n\n## Two\ntext\n" }
+  with_client(files, nil, function(client, buf)
+    T.eq(hover(client, buf, 0, 2).value, "## Two\ntext")
+  end)
+end)
+
+T.test("hover prefers the unsaved text of a loaded target", function()
+  with_client({ ["a.md"] = "[[b]]", ["b.md"] = "saved" }, nil, function(client, buf, root)
+    local target = vim.fn.bufadd(root .. "/b.md")
+    vim.fn.bufload(target)
+    vim.api.nvim_buf_set_lines(target, 0, -1, false, { "unsaved" })
+    T.eq(hover(client, buf, 0, 2).value, "unsaved")
+    vim.api.nvim_buf_delete(target, { force = true })
+  end)
+end)
+
+T.test("hover shows the full URL of links and bare URLs", function()
+  local url = "https://example.org/a/b?q=1#frag"
+  local files = { ["a.md"] = "[x](" .. url .. ")\nsee <" .. url .. "> or " .. url }
+  with_client(files, "gfm", function(client, buf)
+    local expected = { kind = "plaintext", value = url }
+    T.eq(hover(client, buf, 0, 1), expected)
+    T.eq(hover(client, buf, 1, 4), expected)
+    T.eq(hover(client, buf, 1, #url + 12), expected)
+  end)
+end)
+
+T.test("hover ignores URLs in code and comments", function()
+  local files = { ["a.md"] = "```\nhttps://a.example\n```\n%% https://b.example\n%%\nx %% https://c.example\n%%" }
+  with_client(files, "obsidian", function(client, buf)
+    T.eq(hover(client, buf, 1, 2), nil)
+    T.eq(hover(client, buf, 3, 5), nil)
+    T.eq(hover(client, buf, 5, 7), nil)
+  end)
+end)
+
+T.test("hover on plain text, a missing note or an attachment shows nothing", function()
+  local files = { ["a.md"] = "plain [[nope]] [[p.png]]", ["p.png"] = "x" }
+  with_client(files, nil, function(client, buf)
+    T.eq(hover(client, buf, 0, 1), nil)
+    T.eq(hover(client, buf, 0, 8), nil)
+    T.eq(hover(client, buf, 0, 17), nil)
+    T.eq(client.requests, {})
+  end)
+end)
+
+T.test("references lists the backlinks of the link target under the cursor", function()
+  local files = { ["a.md"] = "see [[b]]", ["b.md"] = "x", ["c.md"] = "\néé [[b|it]]" }
+  with_client(files, nil, function(client, buf, root)
+    T.eq(references(client, buf, 0, 6), { reference(root, "a.md", 0, 4, 9), reference(root, "c.md", 1, 5, 13) })
+    T.eq(client.requests, {})
+  end)
+end)
+
+T.test("references on plain text lists the backlinks of this note", function()
+  local files = { ["a.md"] = "plain [[b]]", ["b.md"] = "[[a]]" }
+  with_client(files, nil, function(client, buf, root)
+    T.eq(references(client, buf, 0, 1), { reference(root, "b.md", 0, 0, 5) })
+  end)
+end)
+
+T.test("without an index hover and references find nothing", function()
+  local root = T.vault({ ["a.md"] = "[[b]]" })
+  local buf = open(root .. "/a.md")
+  local client = attach(buf, nil, root)
+  T.eq(hover(client, buf, 0, 2), nil)
+  T.eq(references(client, buf, 0, 2), nil)
+  stop(client)
+  vim.api.nvim_buf_delete(buf, { force = true })
+end)
+
 T.test("a method without a handler gets an empty reply", function()
   with_client({ ["a.md"] = "x" }, nil, function(client, buf)
     local results = assert(vim.lsp.buf_request_sync(buf, "textDocument/completion", {
