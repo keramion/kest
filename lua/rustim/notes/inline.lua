@@ -34,7 +34,8 @@ function M.in_code(spans, col)
 end
 
 local function in_any(spans, col)
-  for _, span in ipairs(spans) do
+  for i = 1, #spans do
+    local span = spans[i]
     if col >= span.s and col < span.e then
       return true
     end
@@ -60,9 +61,10 @@ end
 -- One space on each side is padding that lets content start or end with a
 -- backtick. Content made only of spaces is kept as written.
 local function trim_padding(line, inner_s, inner_e)
-  local content = line:sub(inner_s + 1, inner_e)
-  if content:find("^ .* $") and content:find("[^ ]") then
-    return inner_s + 1, inner_e - 1
+  if inner_e - inner_s >= 2 and line:byte(inner_s + 1) == 32 and line:byte(inner_e) == 32 then
+    if line:find("[^ ]", inner_s + 1) <= inner_e then
+      return inner_s + 1, inner_e - 1
+    end
   end
   return inner_s, inner_e
 end
@@ -96,10 +98,17 @@ end
 -- whose content is not parsed. They share one pass because whichever opens first
 -- swallows the delimiters of the others. No comment opens in an address.
 local function opaque_spans(line, destinations, percent_comments)
+  local has_code = line:find("`", 1, true) ~= nil
+  if not has_code and not destinations then
+    return {}
+  end
   local spans = {}
   local from = 1
   while true do
-    local first, last = line:find("`+", from)
+    local first, last
+    if has_code then
+      first, last = line:find("`+", from)
+    end
     local at, syntax
     if destinations then
       at, syntax = next_comment(line, from, percent_comments)
@@ -154,6 +163,14 @@ end
 
 local BANG = 33
 
+local function trim_ascii_edges(s)
+  local first, last = s:byte(1), s:byte(-1)
+  if first and first > 32 and last > 32 then
+    return s
+  end
+  return vim.trim(s)
+end
+
 -- `content` is what stands between the double brackets, starting at byte `col`.
 local function wiki_span(content, col)
   local pipe = content:find("|", 1, true)
@@ -167,8 +184,8 @@ local function wiki_span(content, col)
 
   local hash = link:find("#", 1, true)
   -- Obsidian ignores spaces around names, so `[[ N ]]` must find the note `N`.
-  local target = vim.trim(hash and link:sub(1, hash - 1) or link)
-  local anchor = hash and vim.trim(link:sub(hash + 1))
+  local target = trim_ascii_edges(hash and link:sub(1, hash - 1) or link)
+  local anchor = hash and trim_ascii_edges(link:sub(hash + 1))
   if anchor == "" then
     anchor = nil
   end
@@ -194,6 +211,9 @@ local function wiki_span(content, col)
 end
 
 local function add_wiki_spans(line, opaque, spans)
+  if not (line:find("[[", 1, true) and line:find("]]", 1, true)) then
+    return
+  end
   -- Excluding brackets from the content makes the innermost pair win.
   for open, content in line:gmatch("()%[%[([^%[%]]+)%]%]") do
     local s = open - 1
@@ -218,32 +238,38 @@ end
 
 -- Returns the raw destination starting at 1-based `i` and the index after it.
 local function destination(line, i)
-  if line:sub(i, i) == "<" then
+  local len = #line
+  if line:byte(i) == 60 then -- "<"
     local j = i + 1
-    while j <= #line do
-      local c = line:sub(j, j)
-      if c == ">" then
+    while j <= len do
+      local b = line:byte(j)
+      if b == 62 then -- ">"
         return line:sub(i + 1, j - 1), j + 1
-      elseif c == "<" then
+      elseif b == 60 then -- "<"
         return nil
       end
-      j = j + (c == "\\" and 2 or 1)
+      j = j + (b == BACKSLASH and 2 or 1)
     end
     return nil
   end
 
   local depth, j = 0, i
-  while j <= #line do
-    local c = line:sub(j, j)
-    if c:find("^[%s%c]") or (c == ")" and depth == 0) then
+  while j <= len do
+    local b = line:byte(j)
+    -- Matches Lua's `[%s%c]` for ASCII bytes without allocating a 1-byte string.
+    if b <= 32 or b == 127 or (b == 41 and depth == 0) then
       break
     end
-    if c == "(" then
+    if b == 40 then -- "("
       depth = depth + 1
-    elseif c == ")" then
+    elseif b == 41 then -- ")"
       depth = depth - 1
     end
-    j = j + (line:find("^\\%p", j) and 2 or 1)
+    if b == BACKSLASH and line:find("^\\%p", j) then
+      j = j + 2
+    else
+      j = j + 1
+    end
   end
   if depth ~= 0 then
     return nil
@@ -279,7 +305,9 @@ local function link_tail(line, open, opaque)
 end
 
 local function split_destination(dest)
-  dest = dest:gsub("\\(%p)", "%1")
+  if dest:find("\\", 1, true) then
+    dest = dest:gsub("\\(%p)", "%1")
+  end
   local hash = dest:find("#", 1, true)
   -- In a URL the fragment is part of the address, not a heading of a note.
   if not hash or M.has_scheme(dest) then
@@ -298,6 +326,9 @@ end
 -- Brackets are matched with a stack, which lets link text hold balanced pairs.
 -- `wikis` is passed separately so that their brackets are never read twice.
 local function add_links(line, opaque, wikis, spans)
+  if not line:find("](", 1, true) then
+    return
+  end
   local openers = {}
   local from = 1
   while true do
@@ -308,7 +339,7 @@ local function add_links(line, opaque, wikis, spans)
     from = at + 1
     local col = at - 1
     if not (M.is_escaped(line, col) or in_any(opaque, col) or in_any(wikis, col)) then
-      if line:sub(at, at) == "[" then
+      if line:byte(at) == 91 then -- "["
         local image = col > 0
           and line:byte(col) == BANG
           and not M.is_escaped(line, col - 1)
@@ -316,7 +347,7 @@ local function add_links(line, opaque, wikis, spans)
         openers[#openers + 1] = { col = col, image = image }
       else
         local opener = table.remove(openers)
-        if opener and not opener.dead and line:sub(at + 1, at + 1) == "(" then
+        if opener and not opener.dead and line:byte(at + 1) == 40 then -- "("
           local dest, close = link_tail(line, at + 1, opaque)
           local target, anchor
           if dest then
@@ -369,38 +400,50 @@ end
 
 -- `taken` holds the constructs a URL belongs to when it starts inside one.
 local function add_urls(line, opaque, taken, spans)
+  if not line:find("://", 1, true) then
+    return
+  end
   for at in line:gmatch("()[Hh][Tt][Tt][Pp]") do
     local s = at - 1
-    local scheme = line:match("^%a+://", at)
-    local word_before = s > 0 and line:sub(s, s):find("%w")
-    local web = scheme and (scheme:lower() == "http://" or scheme:lower() == "https://")
     -- A redirect or archive address holds a second one, which is not its own link.
     local nested = spans[#spans] and s < spans[#spans].e
-    if web and not (word_before or nested or in_any(opaque, s) or in_any(taken, s)) then
-      local url = line:match('^[^%s%c<>"`]+', at)
-      local angle = s > 0
-        and line:byte(s) == 60 -- "<"
-        and line:sub(at + #url, at + #url) == ">"
-        and not M.is_escaped(line, s - 1)
-      if not angle then
-        url = trim_url(url)
-        -- `=` is common in URLs, so it is dropped only where it closes a mark.
-        if s >= 2 and line:sub(s - 1, s) == "==" then
-          url = trim_url((url:gsub("==$", "")))
+    if not (nested or in_any(opaque, s) or in_any(taken, s)) then
+      local scheme = line:match("^%a+://", at)
+      local word_before = s > 0 and line:sub(s, s):find("%w")
+      local web = scheme and (scheme:lower() == "http://" or scheme:lower() == "https://")
+      if web and not word_before then
+        local url = line:match('^[^%s%c<>"`]+', at)
+        local angle = s > 0
+          and line:byte(s) == 60 -- "<"
+          and line:byte(at + #url) == 62 -- ">"
+          and not M.is_escaped(line, s - 1)
+        if not angle then
+          url = trim_url(url)
+          -- `=` is common in URLs, so it is dropped only where it closes a mark.
+          if s >= 2 and line:byte(s - 1) == 61 and line:byte(s) == 61 then
+            url = trim_url((url:gsub("==$", "")))
+          end
         end
-      end
-      if #url > #scheme then
-        spans[#spans + 1] = {
-          kind = "url",
-          s = angle and s - 1 or s,
-          e = s + #url + (angle and 1 or 0),
-          inner_s = s,
-          inner_e = s + #url,
-          target = url,
-        }
+        if #url > #scheme then
+          spans[#spans + 1] = {
+            kind = "url",
+            s = angle and s - 1 or s,
+            e = s + #url + (angle and 1 or 0),
+            inner_s = s,
+            inner_e = s + #url,
+            target = url,
+          }
+        end
       end
     end
   end
+end
+
+local function append(dst, src)
+  for i = 1, #src do
+    dst[#dst + 1] = src[i]
+  end
+  return dst
 end
 
 local function links_and_urls(line, profile, opaque)
@@ -409,7 +452,11 @@ local function links_and_urls(line, profile, opaque)
     add_wiki_spans(line, opaque, wikis)
   end
   add_links(line, opaque, wikis, links)
-  add_urls(line, opaque, vim.list_extend(vim.list_slice(links), wikis), urls)
+  local taken = links
+  if #wikis > 0 then
+    taken = append(append({}, links), wikis)
+  end
+  add_urls(line, opaque, taken, urls)
   return wikis, links, urls
 end
 
@@ -451,20 +498,29 @@ local function tag_name(run)
 end
 
 local function add_tags(line, hidden, spans)
+  if not line:find("#", 1, true) then
+    return
+  end
   for at, run in line:gmatch("()#([%w_/\128-\255%-]+)") do
     local s = at - 1
-    local starts_word = s == 0 or line:sub(s, s):find("^[ \t(]")
-    local name = tag_name(run)
-    -- Digits alone are an issue or item number.
-    if starts_word and name:find("%D") and not in_any(hidden, s) then
-      local e = s + 1 + #name
-      -- The `#` stays on screen, so it is part of the visible text.
-      spans[#spans + 1] = { kind = "tag", s = s, e = e, inner_s = s, inner_e = e, name = name }
+    local prev = s > 0 and line:byte(s)
+    local starts_word = s == 0 or prev == 32 or prev == 9 or prev == 40
+    if starts_word and not in_any(hidden, s) then
+      local name = tag_name(run)
+      -- Digits alone are an issue or item number.
+      if name:find("%D") then
+        local e = s + 1 + #name
+        -- The `#` stays on screen, so it is part of the visible text.
+        spans[#spans + 1] = { kind = "tag", s = s, e = e, inner_s = s, inner_e = e, name = name }
+      end
     end
   end
 end
 
 local function add_marks(line, hidden, spans)
+  if not line:find("==", 1, true) then
+    return
+  end
   local open
   for at, run in line:gmatch("()(=+)") do
     local s, length = at - 1, #run
@@ -485,6 +541,9 @@ local function add_marks(line, hidden, spans)
 end
 
 local function add_block_id(line, opaque, spans)
+  if not line:find("^", 1, true) then
+    return
+  end
   local at, name = line:match("()%^([A-Za-z0-9%-]+)[ \t]*$")
   if not at then
     return
@@ -497,6 +556,9 @@ local function add_block_id(line, opaque, spans)
 end
 
 local function add_emoji(line, hidden, spans)
+  if not line:find(":", 1, true) then
+    return
+  end
   local from = 1
   while true do
     local at = line:find(":", from, true)
@@ -532,6 +594,9 @@ local function char_before(line, col)
   if col == 0 then
     return ""
   end
+  if line:byte(col) < 128 then
+    return line:sub(col, col)
+  end
   return line:sub(col + vim.str_utf_start(line, col), col)
 end
 
@@ -540,32 +605,41 @@ local function char_at(line, col)
   if col >= #line then
     return ""
   end
+  local b = line:byte(col + 1)
+  if b < 128 then
+    return line:sub(col + 1, col + 1)
+  end
   return line:sub(col + 1, col + 1 + vim.str_utf_end(line, col + 1))
 end
 
 -- The unescaped, visible part of the delimiter run at 1-based `at`, and the
 -- index after the whole run.
 local function delimiter_run(line, at, hidden)
-  local char = line:sub(at, at)
-  local last = select(2, line:find("^%" .. char .. "+", at))
+  local byte = line:byte(at)
+  local last = at
+  while line:byte(last + 1) == byte do
+    last = last + 1
+  end
   local s = at - 1
   if M.is_escaped(line, s) then
     s = s + 1
   end
   local length = last - s
-  if length == 0 or (char == "~" and length ~= 2) or in_any(hidden, s) then
+  -- 126 is "~".
+  if length == 0 or (byte == 126 and length ~= 2) or in_any(hidden, s) then
     return nil, last + 1
   end
 
-  local before, after = char_before(line, s), char_at(line, last)
-  local can_open = after:find("^[^ \t]") ~= nil
-  local can_close = before:find("^[^ \t]") ~= nil
-  -- `snake_case` names are common in notes and must stay as written.
-  if char == "_" then
-    can_open = can_open and not is_word(before)
-    can_close = can_close and not is_word(after)
+  local prev = s > 0 and line:byte(s)
+  local next_b = line:byte(last + 1)
+  local can_open = next_b ~= nil and next_b ~= 32 and next_b ~= 9
+  local can_close = prev ~= false and prev ~= 32 and prev ~= 9
+  -- `snake_case` names are common in notes and must stay as written. 95 is "_".
+  if byte == 95 then
+    can_open = can_open and not is_word(char_before(line, s))
+    can_close = can_close and not is_word(char_at(line, last))
   end
-  return { char = char, s = s, e = last, length = length, can_open = can_open, can_close = can_close }, last + 1
+  return { char = line:sub(at, at), s = s, e = last, length = length, can_open = can_open, can_close = can_close }, last + 1
 end
 
 local function pairs_with(opener, closer)
@@ -623,6 +697,9 @@ end
 -- Strong, emphasis and strike. Each link has its own stack of openers, so that
 -- no pair crosses the boundary of a link text or alias.
 local function add_emphasis(line, hidden, containers, spans)
+  if not (line:find("*", 1, true) or line:find("_", 1, true) or line:find("~~", 1, true)) then
+    return
+  end
   local stacks = {}
   local from = 1
   while true do
@@ -640,8 +717,17 @@ local function add_emphasis(line, hidden, containers, spans)
   end
 end
 
+-- Every inline construct (code, comment, wiki, link, URL scheme `://`, tag,
+-- emoji, mark, block id, emphasis, strike) contains at least one of these ASCII
+-- bytes, so lines without them need no further scanning.
+local MAYBE_INLINE = "[`%[<#:=^*_~%%]"
+
 local function parse_line(line, profile)
-  local opaque = opaque_spans(line)
+  if #line == 0 or not line:find(MAYBE_INLINE) then
+    return {}
+  end
+
+  local opaque = line:find("`", 1, true) and opaque_spans(line) or {}
   local wikis, links, urls = links_and_urls(line, profile, opaque)
   -- Comments and destinations depend on each other, so the destinations are
   -- found without comments first and the line is then parsed around them.
@@ -650,12 +736,13 @@ local function parse_line(line, profile)
     wikis, links, urls = links_and_urls(line, profile, opaque)
   end
 
-  local spans = vim.list_slice(opaque)
-  vim.list_extend(spans, wikis)
-  vim.list_extend(spans, links)
-  vim.list_extend(spans, urls)
+  local spans = {}
+  append(spans, opaque)
+  append(spans, wikis)
+  append(spans, links)
+  append(spans, urls)
 
-  local hidden = vim.list_extend(destination_ranges(wikis, links, urls), opaque)
+  local hidden = append(destination_ranges(wikis, links, urls), opaque)
   -- Tag and emoji names may hold `_`, which must not act as a delimiter.
   local words = {}
   if profile.tags then
@@ -664,18 +751,24 @@ local function parse_line(line, profile)
   if profile.emoji then
     add_emoji(line, hidden, words)
   end
-  vim.list_extend(spans, words)
+  append(spans, words)
   if profile.mark then
     add_marks(line, hidden, spans)
   end
   if profile.block_ids then
     add_block_id(line, opaque, spans)
   end
-  add_emphasis(line, vim.list_extend(hidden, words), vim.list_extend(vim.list_slice(wikis), links), spans)
+  if #words > 0 then
+    append(hidden, words)
+  end
+  local containers = #wikis > 0 and append(append({}, wikis), links) or links
+  add_emphasis(line, hidden, containers, spans)
 
-  table.sort(spans, function(a, b)
-    return a.s < b.s
-  end)
+  if #spans > 1 then
+    table.sort(spans, function(a, b)
+      return a.s < b.s
+    end)
+  end
   return spans
 end
 

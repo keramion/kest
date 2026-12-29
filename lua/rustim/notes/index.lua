@@ -13,7 +13,9 @@ M.MAX_FILES = 20000
 M.MAX_BYTES = 2 * 1024 * 1024
 
 -- Indexing shares the main loop with the editor, so it yields after this long.
-local SLICE_NS = 5 * 1000 * 1000
+-- Kept well below the 8 ms responsiveness budget to leave room for the final
+-- file in a slice, event dispatch, and Lua garbage collection pauses.
+local SLICE_NS = 3 * 1000 * 1000
 
 local Index = {}
 Index.__index = Index
@@ -219,8 +221,9 @@ local function run(ix, callbacks, plan, visit)
         i = i + 1
       end
       if i <= #rels then
-        -- One-shot and re-armed, so slow slices cannot pile up in the queue.
-        job.timer:start(1, 0, step)
+        -- Zero delay returns control to the loop so input and other timers run
+        -- first, without sleeping between slices.
+        job.timer:start(0, 0, step)
       else
         ix:close()
         ix.ready = true
@@ -229,7 +232,7 @@ local function run(ix, callbacks, plan, visit)
         end
       end
     end)
-    job.timer:start(1, 0, step)
+    job.timer:start(0, 0, step)
   end)
 end
 

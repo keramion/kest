@@ -321,6 +321,73 @@ function M.link(ix, from_rel, span)
   return nil
 end
 
+local function last_segment(s)
+  local slash = s:find("/[^/]*$")
+  if slash then
+    return s:sub(slash + 1)
+  end
+  return s
+end
+
+-- All folded strings that can name `rel` as a bare filename, stem, or alias.
+-- `has_slash` records whether any alias contains `/`, in which case the full
+-- target must also be checked because aliases match whole targets, not just
+-- the final path segment.
+local function target_keys(ix, rel)
+  local keys = {}
+  local has_slash = false
+  local base = text.fold(vim.fs.basename(rel))
+  keys[base] = true
+  if is_md(base) then
+    keys[base:sub(1, -4)] = true
+  end
+  local doc = ix.docs[rel]
+  if doc then
+    for _, alias in ipairs(doc.props.aliases or {}) do
+      local folded = text.fold(alias)
+      keys[folded] = true
+      if folded:find("/", 1, true) then
+        has_slash = true
+      end
+    end
+  end
+  return keys, has_slash
+end
+
+-- Cheap pre-filter matching the exact inputs `M.link` accepts so backlinks
+-- never resolve links whose target cannot name `rel`.
+local function could_target(span, from_rel, rel, keys, has_slash)
+  local target = span.target or ""
+  if target == "" then
+    return from_rel == rel
+  end
+  local kind = span.kind
+  local is_md_link = kind == "link" or kind == "image"
+  if not is_md_link and kind ~= "wiki" and kind ~= "embed" then
+    return false
+  end
+  if is_md_link then
+    if target:find(":", 1, true) and inline.has_scheme(target) then
+      return false
+    end
+    if target:find("%", 1, true) then
+      target = percent_decode(target)
+      if not target then
+        return false
+      end
+    end
+  end
+  local seg = target:find("/", 1, true) and last_segment(target) or target
+  -- Dot segments collapse in `md_path`, so let `M.link` decide them.
+  if is_md_link and (seg == "." or seg == "..") then
+    return true
+  end
+  if keys[text.fold(seg)] then
+    return true
+  end
+  return has_slash and seg ~= target and keys[text.fold(target)] == true
+end
+
 --- Find every link in `ix.docs` that resolves to `rel`, sorted by rel, line, col.
 --- Computed on demand so edits to the index never leave stale backlinks behind.
 ---@param ix table
@@ -332,16 +399,19 @@ function M.backlinks(ix, rel)
     return out
   end
 
+  local keys, has_slash = target_keys(ix, rel)
   for from_rel, doc in pairs(ix.docs) do
     for _, span in ipairs(doc.links) do
-      local hit = M.link(ix, from_rel, span)
-      if hit and hit.rel == rel then
-        out[#out + 1] = {
-          rel = from_rel,
-          line = span.line,
-          col = span.s,
-          end_col = span.e,
-        }
+      if could_target(span, from_rel, rel, keys, has_slash) then
+        local hit = M.link(ix, from_rel, span)
+        if hit and hit.rel == rel then
+          out[#out + 1] = {
+            rel = from_rel,
+            line = span.line,
+            col = span.s,
+            end_col = span.e,
+          }
+        end
       end
     end
   end
