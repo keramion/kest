@@ -3,6 +3,9 @@ local text = require("rustim.notes.text")
 
 local M = {}
 
+-- Matches the scheme rule in inline.lua so URLs with a scheme never resolve as vault paths.
+local SCHEME_PATTERN = "^%a[%w+.%-]*:"
+
 local function is_md(s)
   return s:sub(-3) == ".md"
 end
@@ -12,6 +15,17 @@ local function dir_of(rel)
     return nil
   end
   return vim.fs.dirname(rel)
+end
+
+-- Single-pass percent-decoding rejects decoded NUL bytes and leaves malformed `%` literal.
+local function percent_decode(s)
+  local decoded = s:gsub("%%(%x%x)", function(hex)
+    return string.char(tonumber(hex, 16))
+  end)
+  if decoded:find("%z") then
+    return nil
+  end
+  return decoded
 end
 
 local function add_unique(out, seen, rel)
@@ -117,24 +131,31 @@ local function find_anchor(doc, anchor)
   return nil
 end
 
---- Resolve an obsidian `wiki` or `embed` span relative to `from_rel`.
----@param ix table
----@param from_rel string|nil
----@param span table|nil
----@return { rel: string, line?: integer, others: string[] }|nil
-function M.link(ix, from_rel, span)
-  if not ix or not span or (span.kind ~= "wiki" and span.kind ~= "embed") then
+local function find_slug_anchor(doc, anchor)
+  if not doc or type(anchor) ~= "string" or anchor == "" then
     return nil
   end
+  local decoded = percent_decode(anchor)
+  if not decoded then
+    return nil
+  end
+  local wanted = text.fold(decoded)
+  for _, heading in ipairs(doc.headings) do
+    if heading.slug == wanted then
+      return heading.line
+    end
+  end
+  return nil
+end
 
-  local target = span.target or ""
+local function resolve_wiki(ix, from_rel, target, anchor)
   if target == "" then
     if type(from_rel) ~= "string" or from_rel == "" then
       return nil
     end
     return {
       rel = from_rel,
-      line = find_anchor(ix.docs[from_rel], span.anchor),
+      line = find_anchor(ix.docs[from_rel], anchor),
       others = {},
     }
   end
@@ -154,9 +175,107 @@ function M.link(ix, from_rel, span)
   local chosen, others = rank(candidates, from_rel)
   return {
     rel = chosen,
-    line = find_anchor(ix.docs[chosen], span.anchor),
+    line = find_anchor(ix.docs[chosen], anchor),
     others = others,
   }
+end
+
+-- Returns (rel, false) for a path inside the root, (nil, true) when
+-- normalization leaves the root, and (nil, false) for a trailing slash
+-- (a directory path, not a file).
+local function normalize_gfm(from_rel, decoded)
+  local parts = {}
+  local rest
+  if decoded:sub(1, 1) == "/" then
+    rest = decoded:sub(2)
+  else
+    rest = decoded
+    local from_dir = dir_of(from_rel)
+    if from_dir and from_dir ~= "." then
+      for seg in from_dir:gmatch("[^/]+") do
+        parts[#parts + 1] = seg
+      end
+    end
+  end
+
+  for seg in rest:gmatch("[^/]+") do
+    if seg == ".." then
+      if not parts[1] then
+        return nil, true
+      end
+      parts[#parts] = nil
+    elseif seg ~= "." then
+      parts[#parts + 1] = seg
+    end
+  end
+
+  if decoded:sub(-1) == "/" then
+    return nil, false
+  end
+  return table.concat(parts, "/"), false
+end
+
+local function resolve_md(ix, from_rel, target, anchor)
+  if target:find(SCHEME_PATTERN) then
+    return nil
+  end
+
+  if target == "" then
+    if type(from_rel) ~= "string" or from_rel == "" then
+      return nil
+    end
+    return {
+      rel = from_rel,
+      line = find_slug_anchor(ix.docs[from_rel], anchor),
+      others = {},
+    }
+  end
+
+  local decoded = percent_decode(target)
+  if not decoded then
+    return nil
+  end
+
+  local rel, escaped = normalize_gfm(from_rel, decoded)
+  -- Refusing root escapes before any obsidian wiki fallback prevents traversal via aliases.
+  if escaped then
+    return nil
+  end
+  if rel and (ix.docs[rel] or ix.other[rel]) then
+    return {
+      rel = rel,
+      line = find_slug_anchor(ix.docs[rel], anchor),
+      others = {},
+    }
+  end
+
+  if ix.flavor == "obsidian" then
+    local decoded_anchor = anchor and percent_decode(anchor) or nil
+    if not anchor or decoded_anchor then
+      return resolve_wiki(ix, from_rel, decoded, decoded_anchor)
+    end
+  end
+  return nil
+end
+
+--- Resolve a `wiki`, `embed`, `link`, or `image` span relative to `from_rel`.
+---@param ix table
+---@param from_rel string|nil
+---@param span table|nil
+---@return { rel: string, line?: integer, others: string[] }|nil
+function M.link(ix, from_rel, span)
+  if not ix or not span then
+    return nil
+  end
+
+  local target = span.target or ""
+  if span.kind == "wiki" or span.kind == "embed" then
+    return resolve_wiki(ix, from_rel, target, span.anchor)
+  end
+  if span.kind == "link" or span.kind == "image" then
+    return resolve_md(ix, from_rel, target, span.anchor)
+  end
+  return nil
 end
 
 return M
