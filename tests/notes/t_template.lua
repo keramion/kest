@@ -148,3 +148,13 @@ T.test("expand propagates date format errors", function()
   T.eq(type(err), "string")
   T.eq(err:find("o", 1, true) ~= nil, true)
 end)
+
+-- A template from a shared vault must not freeze the editor.
+T.test("unclosed braces in a template expand in linear time", function()
+  local input = string.rep("{{", 20000)
+  local start = vim.uv.hrtime()
+  local out = template.expand(input, { title = "t", time = 0 })
+  local seconds = (vim.uv.hrtime() - start) / 1e9
+  T.eq(out, input)
+  assert(seconds < 0.3, "took " .. seconds .. " s")
+end)

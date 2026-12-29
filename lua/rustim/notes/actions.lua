@@ -11,7 +11,8 @@ local function sanitize_url(url)
     return nil, "invalid URL"
   end
   -- Check before stripping mailto parameters so control bytes in a query are still rejected.
-  if url:find("[%z\1-\32\127]") then
+  -- UTF-8 C1 controls (U+0080..U+009F = 0xC2 0x80..0x9F) can drive terminal escape sequences.
+  if url:find("[%z\1-\32\127]") or url:find("\194[\128-\159]") then
     return nil, "URL contains control characters or spaces"
   end
 
@@ -94,11 +95,17 @@ function M.toggle_task(buf, row)
     return
   end
 
-  local src = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
-  local line = src[row + 1]
-  if not line then
+  local raw = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+  if not raw[row + 1] then
     return
   end
+
+  -- Strip one trailing CR before parsing so mixed-ending CRLF lines match file parsing.
+  local src = {}
+  for i, l in ipairs(raw) do
+    src[i] = l:byte(-1) == 13 and l:sub(1, -2) or l
+  end
+  local line = src[row + 1]
 
   -- Parse the whole buffer so frontmatter, fences, and multi-line comments match the note.
   local entry = parse.lines(src, buffer_profile(buf))[row + 1]

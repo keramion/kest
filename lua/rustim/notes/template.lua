@@ -115,7 +115,8 @@ function M.expand(text, opts)
   local title = opts.title ~= nil and tostring(opts.title) or ""
   local first_err
 
-  local expanded = text:gsub("{{(.-)}}", function(expr)
+  -- Disallow braces and newlines so an unclosed `{{` cannot scan quadratically or swallow a later placeholder.
+  local expanded = text:gsub("{{([^{}\n]-)}}", function(expr)
     if first_err then
       return ""
     end

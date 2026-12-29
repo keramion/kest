@@ -462,3 +462,19 @@ T.test("unicode note names fold case when matching prefix", function()
   local items = complete.items(ix, "Other.md", line, 0, #line)
   T.eq(new_texts(items), { "Überblick]]" })
 end)
+
+-- Accepting a completion must give a link that reaches the chosen heading.
+T.test("completed heading with brackets or a pipe still resolves", function()
+  local resolve = require("rustim.notes.resolve")
+  for _, heading in ipairs({ "Index [0]", "a | b" }) do
+    local ix = index.new("/unused", "obsidian")
+    ix:set("n.md", { "intro", "## " .. heading })
+    local line = "[[n#"
+    local item = complete.items(ix, "a.md", line, 0, #line)[1]
+    assert(item, "no completion for " .. heading)
+    local link = line:sub(1, item.textEdit.range.start.character) .. item.textEdit.newText
+    local span = inline.scan(link, flavor.profiles.obsidian)[1]
+    local hit = span and resolve.link(ix, "a.md", span)
+    T.eq(hit and hit.line, 1, link)
+  end
+end)

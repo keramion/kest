@@ -10,6 +10,20 @@ local function is_md(s)
   return s:sub(-3) == ".md"
 end
 
+local function has_extension(s)
+  local base = vim.fs.basename(s)
+  return base:match("^.+%..+$") ~= nil
+end
+
+--- Normalize a heading for Obsidian wikilink anchors. Obsidian replaces these
+--- characters with spaces in links; collapsing horizontal whitespace lets
+--- single-space and multi-space forms match each other.
+---@param s string
+---@return string
+function M.heading_anchor(s)
+  return vim.trim((s:gsub("[%[%]|#^]", " "):gsub("[ \t]+", " ")))
+end
+
 local function dir_of(rel)
   if type(rel) ~= "string" or rel == "" then
     return nil
@@ -44,47 +58,80 @@ local function collect_list(out, seen, list)
   end
 end
 
--- Exact rel matches share the same basename key as `target_folded`, so looking
--- them up through `ix.by_name` avoids scanning all vault entries.
-local function exact_matches(ix, target_folded)
-  local target_is_md = is_md(target_folded)
+-- The files a path target can name. Notes are keyed in `by_name` without `.md`,
+-- so a target that spells it out is looked up both ways.
+local function named(ix, target_folded)
   local base = vim.fs.basename(target_folded)
-  local with_md = not target_is_md and (target_folded .. ".md") or nil
   local out, seen = {}, {}
-
-  local function scan(list)
-    if not list then
-      return
-    end
-    for _, rel in ipairs(list) do
-      local rel_folded = text.fold(rel)
-      if rel_folded == target_folded or (with_md and ix.docs[rel] and rel_folded == with_md) then
-        add_unique(out, seen, rel)
-      end
-    end
-  end
-
-  scan(ix.by_name[base])
-  if target_is_md then
-    -- Notes are keyed in `by_name` without `.md`, so explicit `.md` targets live there.
-    scan(ix.by_name[base:sub(1, -4)])
+  collect_list(out, seen, ix.by_name[base])
+  if is_md(target_folded) then
+    collect_list(out, seen, ix.by_name[base:sub(1, -4)])
   end
   return out
 end
 
-local function name_matches(ix, target_folded)
-  local out, seen = {}, {}
-  collect_list(out, seen, ix.by_name[target_folded])
-  if not out[1] and is_md(target_folded) then
-    collect_list(out, seen, ix.by_name[target_folded:sub(1, -4)])
+local function path_matches(ix, target_folded, matches)
+  local with_md = not is_md(target_folded) and (target_folded .. ".md") or nil
+  return vim.tbl_filter(function(rel)
+    local folded = text.fold(rel)
+    return matches(folded, target_folded) or (with_md ~= nil and ix.docs[rel] ~= nil and matches(folded, with_md))
+  end, named(ix, target_folded))
+end
+
+local function equals(a, b)
+  return a == b
+end
+
+local function exact_matches(ix, target_folded)
+  return path_matches(ix, target_folded, equals)
+end
+
+-- Obsidian writes the shortest unique path, which need not start at the root.
+local function suffix_matches(ix, target_folded)
+  if not target_folded:find("/", 1, true) or target_folded:sub(-1) == "/" then
+    return {}
   end
-  return out
+  return path_matches(ix, target_folded, function(folded, path)
+    return vim.endswith(folded, "/" .. path)
+  end)
+end
+
+-- A copy, because ranking sorts the candidates in place.
+local function name_matches(ix, target_folded)
+  local list = ix.by_name[target_folded]
+  if not list and is_md(target_folded) then
+    list = ix.by_name[target_folded:sub(1, -4)]
+  end
+  return vim.list_slice(list or {})
 end
 
 local function alias_matches(ix, target_folded)
   local out, seen = {}, {}
   collect_list(out, seen, ix.by_alias[target_folded])
   return out
+end
+
+local TIERS = { exact_matches, suffix_matches, name_matches }
+
+local function wiki_candidates(ix, target_folded)
+  local function is_note(rel)
+    return ix.docs[rel] ~= nil
+  end
+  -- A target without extension means a note: every way of finding one comes
+  -- before an extensionless file of that name.
+  local passes = has_extension(target_folded) and { false } or { true, false }
+  for _, notes_only in ipairs(passes) do
+    for _, find in ipairs(TIERS) do
+      local found = find(ix, target_folded)
+      if notes_only then
+        found = vim.tbl_filter(is_note, found)
+      end
+      if found[1] then
+        return found
+      end
+    end
+  end
+  return alias_matches(ix, target_folded)
 end
 
 local function rank(candidates, from_rel)
@@ -122,9 +169,12 @@ local function find_anchor(doc, anchor)
     end
     return nil
   end
-  local wanted = text.fold(anchor)
+  local wanted = text.fold(M.heading_anchor(anchor))
+  if wanted == "" then
+    return nil
+  end
   for _, heading in ipairs(doc.headings) do
-    if text.fold(heading.text) == wanted then
+    if text.fold(M.heading_anchor(heading.text)) == wanted then
       return heading.line
     end
   end
@@ -161,13 +211,7 @@ local function resolve_wiki(ix, from_rel, target, anchor)
   end
 
   local target_folded = text.fold(target)
-  local candidates = exact_matches(ix, target_folded)
-  if not candidates[1] then
-    candidates = name_matches(ix, target_folded)
-  end
-  if not candidates[1] then
-    candidates = alias_matches(ix, target_folded)
-  end
+  local candidates = wiki_candidates(ix, target_folded)
   if not candidates[1] then
     return nil
   end

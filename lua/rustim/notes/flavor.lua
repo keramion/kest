@@ -74,9 +74,9 @@ function M.slug(s)
         out[#out + 1] = "-"
       end
     else
-      -- charclass 0 is blank and 1 is punctuation; other Unicode characters are kept.
+      -- charclass 0 is blank, 1 is punctuation, and 3 is emoji; other Unicode characters are kept.
       local cls = vim.fn.charclass(ch)
-      if cls ~= 0 and cls ~= 1 then
+      if cls ~= 0 and cls ~= 1 and cls ~= 3 then
         out[#out + 1] = ch
       end
     end
@@ -85,9 +85,22 @@ function M.slug(s)
   return table.concat(out)
 end
 
+local function canon_literal(p)
+  if p == nil or p == "" then return nil end
+  -- platform.canon delegates to vim.fs.normalize, which expands leading ~ even with expand_env = false.
+  if p:sub(1, 1) ~= "~" then
+    p = vim.fs.normalize(p, { win = platform.is_win, expand_env = false })
+  elseif platform.is_win then
+    p = p:gsub("\\", "/")
+  end
+  if platform.is_win then p = p:lower() end
+  if #p > 1 and not p:match("^%a:/$") then p = p:gsub("/+$", "") end
+  return p
+end
+
 local function add_home(homes, candidate)
   if candidate and candidate ~= "" then
-    local canon = platform.canon(uv.fs_realpath(candidate) or candidate)
+    local canon = canon_literal(uv.fs_realpath(candidate) or candidate)
     if canon then homes[canon] = true end
   end
 end
@@ -106,16 +119,16 @@ end
 
 local function start_dir(path)
   if type(path) ~= "string" or path == "" then return nil end
-  local cur = vim.fs.normalize(path)
+  local cur = canon_literal(path)
   -- Walk up to the first existing ancestor so symlinks resolve even for unsaved files in new subfolders.
   while cur and cur ~= "" do
     local real = uv.fs_realpath(cur)
     if real then
       local st = uv.fs_stat(real)
       if st and st.type == "directory" then
-        return platform.canon(real)
+        return canon_literal(real)
       end
-      return platform.canon(vim.fs.dirname(real))
+      return canon_literal(vim.fs.dirname(real))
     end
     local parent = vim.fs.dirname(cur)
     if not parent or parent == cur then break end
@@ -149,7 +162,7 @@ function M.detect(path)
     if has_any_marker(cur, GFM_MARKERS) then
       return "gfm", cur
     end
-    local parent = platform.canon(vim.fs.dirname(cur))
+    local parent = canon_literal(vim.fs.dirname(cur))
     if not parent or parent == cur then break end
     cur = parent
   end

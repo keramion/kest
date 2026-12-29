@@ -464,3 +464,29 @@ T.test("backlinks finds alias links and attachment embeds", function()
     { rel = "from.md", line = 0, col = 17, end_col = 29 },
   })
 end)
+
+local function obsidian_index(notes)
+  local ix = index.new("/unused", "obsidian")
+  for rel, lines in pairs(notes) do
+    ix:set(rel, lines)
+  end
+  return ix
+end
+
+local function wiki_link(ix, from, link)
+  return resolve.link(ix, from, inline.scan(link, flavor.profiles.obsidian)[1])
+end
+
+-- An extensionless file such as TODO must not take over the link to the note.
+T.test("[[todo]] opens todo.md, not an extensionless file", function()
+  local ix = obsidian_index({ ["todo.md"] = { "x" } })
+  ix:add_other("todo")
+  T.eq(wiki_link(ix, "a.md", "[[todo]]").rel, "todo.md")
+end)
+
+-- Obsidian writes the shortest unique path, which need not start at the root.
+T.test("[[sub/note]] resolves by path suffix", function()
+  local ix = obsidian_index({ ["area/sub/note.md"] = {}, ["other/note.md"] = {} })
+  local hit = wiki_link(ix, "a.md", "[[sub/note]]")
+  T.eq(hit and hit.rel, "area/sub/note.md")
+end)

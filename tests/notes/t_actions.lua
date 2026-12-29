@@ -279,3 +279,26 @@ T.test("toggle_task ignores invalid buffers and out-of-range rows", function()
   T.eq(get_lines(buf), { "- [ ] one" })
   vim.api.nvim_buf_delete(buf, { force = true })
 end)
+
+-- C1 controls can rewrite the terminal line that asks for confirmation.
+T.test("open_url refuses C1 control characters", function()
+  local actions = require("rustim.notes.actions")
+  local input, open = vim.ui.input, vim.ui.open
+  vim.ui.input = function(_, cb) cb("n") end
+  vim.ui.open = function() end
+  local ok, _, err = pcall(actions.open_url, "https://example.com/\194\155" .. "2K")
+  vim.ui.input, vim.ui.open = input, open
+  assert(ok)
+  assert(err and err:find("control"), "not refused as a control character: " .. tostring(err))
+end)
+
+-- A buffer with mixed line endings keeps "\r"; toggling must not add a second box.
+T.test("toggle_task checks an empty task on a CRLF line", function()
+  local actions = require("rustim.notes.actions")
+  local buf = vim.api.nvim_create_buf(false, true)
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "- [ ]\r" })
+  actions.toggle_task(buf, 0)
+  local line = vim.api.nvim_buf_get_lines(buf, 0, -1, false)[1]
+  vim.api.nvim_buf_delete(buf, { force = true })
+  T.eq(line, "- [x]\r")
+end)

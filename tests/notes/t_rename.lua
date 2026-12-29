@@ -352,11 +352,10 @@ T.test("wiki detects Unicode case collisions and non-md attachment collisions", 
   assert(p1, e1)
   T.eq(check_plan_edits(files, p1)["ref.md"], "[[sub/Ärger]]")
 
-  -- Bare "bar" is shadowed by sub/bar and rel "sub/bar" matches the attachment,
-  -- so keeping .md guarantees the link still resolves to sub/bar.md.
+  -- An extensionless target means the note, so the attachment does not shadow it.
   local p2, e2 = rename.plan(ix, note_req("a/old.md", "sub/bar.md"))
   assert(p2, e2)
-  T.eq(check_plan_edits(files, p2)["ref.md"], "[[sub/bar.md]]")
+  T.eq(check_plan_edits(files, p2)["ref.md"], "[[bar]]")
 end)
 
 T.test("wiki with .md uses rel path when a non-md file shares the stem", function()
@@ -368,8 +367,8 @@ T.test("wiki with .md uses rel path when a non-md file shares the stem", functio
   local ix = build_ix(files, "obsidian")
   local plan, err = rename.plan(ix, note_req("a/old.md", "sub/bar.md"))
   assert(plan, err)
-  -- resolve.link strips `.md` on fallback to by_name, so bare "bar.md" collides with other/bar.
-  T.eq(check_plan_edits(files, plan)["ref.md"], "[[sub/bar]]\n[[sub/bar.md]]")
+  -- A spelled-out "bar.md" also finds other/bar, so only that link needs the path.
+  T.eq(check_plan_edits(files, plan)["ref.md"], "[[bar]]\n[[sub/bar.md]]")
 end)
 
 T.test("uses live dirty buffer text when indexed file is unsaved", function()

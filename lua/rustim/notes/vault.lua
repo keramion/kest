@@ -18,13 +18,15 @@ end
 
 local function canon_real(p)
   if p == nil or p == "" then return nil end
-  -- platform.canon delegates to vim.fs.normalize, which expands $VAR and leading ~.
-  if p:find("$", 1, true) or p:sub(1, 1) == "~" then
-    if platform.is_win then p = p:gsub("\\", "/"):lower() end
-    if #p > 1 and not p:match("^%a:/$") then p = p:gsub("/+$", "") end
-    return p
+  -- platform.canon delegates to vim.fs.normalize, which expands leading ~ even with expand_env = false.
+  if p:sub(1, 1) ~= "~" then
+    p = vim.fs.normalize(p, { win = platform.is_win, expand_env = false })
+  elseif platform.is_win then
+    p = p:gsub("\\", "/")
   end
-  return platform.canon(p)
+  if platform.is_win then p = p:lower() end
+  if #p > 1 and not p:match("^%a:/$") then p = p:gsub("/+$", "") end
+  return p
 end
 
 local function is_abs(p)
@@ -300,8 +302,8 @@ function M.excluded(rel)
   return false
 end
 
---- True if nothing below `root` may be indexed: `/`, `$HOME`, or a root that
---- does not resolve.
+--- True if nothing below `root` may be indexed: `/`, `$HOME` or any folder
+--- above it, or a root that does not resolve.
 ---@param root string
 ---@return boolean
 function M.excluded_root(root)
@@ -310,7 +312,7 @@ function M.excluded_root(root)
   for _, candidate in ipairs({ vim.env.HOME, uv.os_homedir() }) do
     if candidate and candidate ~= "" then
       local h = canon_real(uv.fs_realpath(candidate) or candidate)
-      if h == real_root then return true end
+      if h and under(h, real_root) then return true end
     end
   end
   return false

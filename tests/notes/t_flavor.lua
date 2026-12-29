@@ -51,6 +51,11 @@ T.test("slug handles non-ASCII letters, punctuation, and blanks", function()
   T.eq(flavor.slug("中文 标题"), "中文-标题")
 end)
 
+-- Emoji headings are common in READMEs; GitHub drops the emoji from the anchor.
+T.test("slug removes emoji as GitHub does", function()
+  T.eq(flavor.slug("🚀 Getting Started"), "-getting-started")
+end)
+
 local function mkdir(path)
   vim.fn.mkdir(path, "p")
 end
