@@ -393,6 +393,15 @@ test("symlink inside trusted root pointing to untrusted target is NOT trusted", 
   eq(buf_trusted(back), false, "trusted file opened through a link in an untrusted repo")
 end)
 
+test("a path is checked as written: file names run no command and match no pattern", function()
+  local ran = tmp .. "/ran_from_a_name"
+  -- Anyone can choose a file name, and opening it is enough to reach the check.
+  eq(trust.is_trusted(untrusted_repo .. "/`touch " .. ran .. "`.rs"), false)
+  eq(vim.uv.fs_stat(ran), nil, "a command in a file name was run")
+  -- "trusted_roo?" is its own folder, not another way to write trusted_root.
+  eq(trust.is_trusted(tmp .. "/trusted_roo?"), false, "a name with a wildcard matched a trusted folder")
+end)
+
 test("preflight_scan detects top-level, config, toolchain, launch.json, and workspace subcrate hooks", function()
   local findings = trust.preflight_scan(untrusted_repo)
   local joined = table.concat(findings, "\n")

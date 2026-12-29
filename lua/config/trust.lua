@@ -37,7 +37,10 @@ end
 
 local function real(p)
   if p == nil or p == "" then return nil end
-  p = vim.fn.fnamemodify(vim.fn.expand(p), ":p")
+  -- Paths come from file names, which anyone can choose. Never vim.fn.expand them:
+  -- it runs backticks in the shell and matches wildcards. ":p" expands only a
+  -- leading "~", and Neovim has already expanded what was typed after :Trust.
+  p = vim.fn.fnamemodify(p, ":p")
   -- resolve symlinks so ~/dev/link -> /tmp/evil is NOT trusted
   -- canon(): forward slashes, no trailing slash, lower-case on Windows
   local rp = vim.uv.fs_realpath(p)
