@@ -1,10 +1,32 @@
 local T = require("helpers")
 local flavor = require("rustim.notes.flavor")
+local index = require("rustim.notes.index")
 local inline = require("rustim.notes.inline")
 local complete = require("rustim.notes.complete")
 
 local obsidian = flavor.profiles.obsidian
 local gfm = flavor.profiles.gfm
+
+local function apply_edit(line, item)
+  local r = item.textEdit.range
+  return line:sub(1, r.start.character) .. item.textEdit.newText .. line:sub(r["end"].character + 1)
+end
+
+local function labels(items)
+  local out = {}
+  for _, item in ipairs(items) do
+    out[#out + 1] = item.label
+  end
+  return out
+end
+
+local function new_texts(items)
+  local out = {}
+  for _, item in ipairs(items) do
+    out[#out + 1] = item.textEdit.newText
+  end
+  return out
+end
 
 T.test("wikilink note context with and without prefix", function()
   T.eq(complete.context("[[pre", 5, obsidian), {
@@ -203,4 +225,240 @@ T.test("utf-8 columns are byte based and over-long lines return nil", function()
   })
   T.eq(complete.context("[[pre", 0, obsidian), nil)
   T.eq(complete.context("[[a" .. string.rep("x", inline.MAX_LINE), 5, obsidian), nil)
+end)
+
+T.test("closed and unclosed comments suppress context", function()
+  T.eq(complete.context("<!-- [[pre -->", 10, obsidian), nil)
+  T.eq(complete.context("<!-- #pre -->", 9, obsidian), nil)
+  T.eq(complete.context("<!-- ](pre -->", 10, gfm), nil)
+  T.eq(complete.context("%% [[pre %%", 8, obsidian), nil)
+  T.eq(complete.context("%% #pre %%", 7, obsidian), nil)
+
+  T.eq(complete.context("<!-- [[pre", 10, obsidian), nil)
+  T.eq(complete.context("<!-- #pre", 9, obsidian), nil)
+  T.eq(complete.context("<!-- ](pre", 10, gfm), nil)
+  T.eq(complete.context("%% [[pre", 8, obsidian), nil)
+  T.eq(complete.context("%% #pre", 7, obsidian), nil)
+  T.eq(complete.context("%%% [[pre", 9, obsidian), nil)
+  T.eq(complete.context("<!-- a --> <!-- [[pre", 21, obsidian), nil)
+  T.eq(complete.context("%% a %% %% [[pre", 16, obsidian), nil)
+  T.eq(complete.context("%% a <!-- [[pre", 15, obsidian), nil)
+  T.eq(complete.context("<!-- a %% [[pre", 15, obsidian), nil)
+
+  -- In GFM `%%` is ordinary text, not a comment delimiter.
+  T.eq(complete.context("%% ](pre", 8, gfm), {
+    kind = "path",
+    prefix = "pre",
+    start_col = 5,
+  })
+  T.eq(complete.context("%% ](pre %%", 8, gfm), {
+    kind = "path",
+    prefix = "pre",
+    start_col = 5,
+  })
+
+  -- After a closed comment completion resumes, and hidden openers do not leak out.
+  T.eq(complete.context("<!-- a --> [[pre", 16, obsidian), {
+    kind = "note",
+    prefix = "pre",
+    start_col = 13,
+  })
+  T.eq(complete.context("%% a %% [[pre", 13, obsidian), {
+    kind = "note",
+    prefix = "pre",
+    start_col = 10,
+  })
+  T.eq(complete.context("<!--> [[pre", 11, obsidian), {
+    kind = "note",
+    prefix = "pre",
+    start_col = 8,
+  })
+  T.eq(complete.context("<!-- [[ -->pre", 14, obsidian), nil)
+  T.eq(complete.context("<!-- # -->pre", 13, obsidian), nil)
+
+  -- Comment openers in code spans, escaped, or inside link addresses open no comment.
+  T.eq(complete.context("`<!--` [[pre", 12, obsidian), {
+    kind = "note",
+    prefix = "pre",
+    start_col = 9,
+  })
+  T.eq(complete.context("`%%` [[pre", 10, obsidian), {
+    kind = "note",
+    prefix = "pre",
+    start_col = 7,
+  })
+  T.eq(complete.context("\\<!-- [[pre", 11, obsidian), {
+    kind = "note",
+    prefix = "pre",
+    start_col = 8,
+  })
+  T.eq(complete.context("\\%% [[pre", 9, obsidian), {
+    kind = "note",
+    prefix = "pre",
+    start_col = 6,
+  })
+  T.eq(complete.context("[x](https://a.com/<!--) [[pre", 29, obsidian), {
+    kind = "note",
+    prefix = "pre",
+    start_col = 26,
+  })
+  T.eq(complete.context("<!-- a --> [[a" .. string.rep("x", inline.MAX_LINE - 20), inline.MAX_LINE - 6, obsidian).kind, "note")
+  -- Unclosed HTML comment near MAX_LINE still suppresses completion.
+  local near_max = string.rep("x", inline.MAX_LINE - 10) .. "<!-- [[pre"
+  T.eq(complete.context(near_max, #near_max, obsidian), nil)
+end)
+
+T.test("obsidian note completion replaces whole prefix including spaces and closes brackets", function()
+  local ix = index.new("/vault", "obsidian")
+  ix:set("My Note.md", { "# Title" })
+  ix:set("Other.md", { "# Other" })
+  ix:set("sub/Unique.md", { "# Unique" })
+
+  local line = "see [[My No"
+  local items = complete.items(ix, "Other.md", line, 3, #line)
+  T.eq(#items, 1)
+  T.eq(items[1].label, "My Note")
+  T.eq(items[1].textEdit, {
+    range = {
+      start = { line = 3, character = 6 },
+      ["end"] = { line = 3, character = #line },
+    },
+    newText = "My Note]]",
+  })
+  T.eq(apply_edit(line, items[1]), "see [[My Note]]")
+
+  -- Case-insensitive match.
+  local lower = "[[my no"
+  local lower_items = complete.items(ix, "Other.md", lower, 0, #lower)
+  T.eq(new_texts(lower_items), { "My Note]]" })
+
+  -- Existing `]]` is not doubled.
+  local closed = "see [[My No]]"
+  local closed_items = complete.items(ix, "Other.md", closed, 0, 11)
+  T.eq(#closed_items, 1)
+  T.eq(closed_items[1].textEdit.newText, "My Note")
+  T.eq(apply_edit(closed, closed_items[1]), "see [[My Note]]")
+
+  -- Folder prefix matches a unique nested note.
+  local sub_items = complete.items(ix, "Other.md", "[[sub/U", 0, 7)
+  T.eq(new_texts(sub_items), { "Unique]]" })
+
+  -- Empty prefix lists all notes sorted.
+  local all_items = complete.items(ix, "Other.md", "[[", 0, 2)
+  T.eq(labels(all_items), { "My Note", "Other", "Unique" })
+
+  -- No matches returns empty list.
+  T.eq(complete.items(ix, "Other.md", "[[zzz", 0, 5), {})
+end)
+
+T.test("ambiguous basenames insert the rel path", function()
+  local ix = index.new("/vault", "obsidian")
+  ix:set("a/Same.md", { "# A" })
+  ix:set("b/same.md", { "# B" })
+  ix:set("Solo.md", { "# Solo" })
+
+  local items = complete.items(ix, "Solo.md", "[[sa", 0, 4)
+  T.eq(labels(items), { "a/Same.md", "b/same.md" })
+  T.eq(new_texts(items), { "a/Same.md]]", "b/same.md]]" })
+end)
+
+T.test("heading completion resolves current note, named note, and alias", function()
+  local ix = index.new("/vault", "obsidian")
+  ix:set("Here.md", { "# Alpha", "## Beta", "### Gamma" })
+  ix:set("Target.md", { "---", "aliases: [tgt]", "---", "# Intro", "## Details Here" })
+
+  local cur_items = complete.items(ix, "Here.md", "[[#b", 1, 4)
+  T.eq(#cur_items, 1)
+  T.eq(cur_items[1].label, "Beta")
+  T.eq(cur_items[1].textEdit, {
+    range = {
+      start = { line = 1, character = 3 },
+      ["end"] = { line = 1, character = 4 },
+    },
+    newText = "Beta]]",
+  })
+
+  local other_items = complete.items(ix, "Here.md", "[[Target#", 0, 9)
+  T.eq(labels(other_items), { "Intro", "Details Here" })
+  T.eq(new_texts(other_items), { "Intro]]", "Details Here]]" })
+
+  local alias_closed = "[[tgt#Det]]"
+  local alias_items = complete.items(ix, "Here.md", alias_closed, 0, 9)
+  T.eq(#alias_items, 1)
+  T.eq(alias_items[1].textEdit.newText, "Details Here")
+  T.eq(apply_edit(alias_closed, alias_items[1]), "[[tgt#Details Here]]")
+
+  T.eq(complete.items(ix, "Here.md", "[[Missing#", 0, 10), {})
+end)
+
+T.test("tag completion deduplicates inline and frontmatter tags without adding hash", function()
+  local ix = index.new("/vault", "obsidian")
+  ix:set("a.md", { "---", "tags: [alpha/one, Beta]", "---", "text #beta #alpha/two" })
+  ix:set("b.md", { "more #Alpha/One #gamma" })
+
+  local line = "use #al"
+  local items = complete.items(ix, "a.md", line, 2, #line)
+  T.eq(labels(items), { "alpha/one", "alpha/two" })
+  T.eq(items[1].textEdit, {
+    range = {
+      start = { line = 2, character = 5 },
+      ["end"] = { line = 2, character = #line },
+    },
+    newText = "alpha/one",
+  })
+  T.eq(apply_edit(line, items[1]), "use #alpha/one")
+
+  local all_tags = complete.items(ix, "a.md", "#", 0, 1)
+  -- Bare `#` at start of line is a heading marker, not a tag context.
+  T.eq(all_tags, {})
+  local prose_tags = complete.items(ix, "a.md", "text #", 0, 6)
+  T.eq(labels(prose_tags), { "alpha/one", "alpha/two", "Beta", "gamma" })
+end)
+
+T.test("gfm path completion returns relative percent-encoded md paths only", function()
+  local ix = index.new("/vault", "gfm")
+  ix:set("top.md", { "# Top" })
+  ix:set("sub/a.md", { "# A" })
+  ix:set("sub/My Note.md", { "# My Note" })
+  ix:set("sub/deep/café (1).md", { "# Cafe" })
+  ix:add_other("sub/pic.png")
+
+  local line = "[go]("
+  local items = complete.items(ix, "sub/a.md", line, 4, #line)
+  T.eq(new_texts(items), {
+    "../top.md",
+    "a.md",
+    "deep/caf%C3%A9%20%281%29.md",
+    "My%20Note.md",
+  })
+  T.eq(items[4].textEdit, {
+    range = {
+      start = { line = 4, character = 5 },
+      ["end"] = { line = 4, character = #line },
+    },
+    newText = "My%20Note.md",
+  })
+
+  -- Matching works with both encoded and unencoded prefixes.
+  local enc_line = "[go](My%20N"
+  local enc_items = complete.items(ix, "sub/a.md", enc_line, 0, #enc_line)
+  T.eq(new_texts(enc_items), { "My%20Note.md" })
+  T.eq(apply_edit(enc_line, enc_items[1]), "[go](My%20Note.md")
+
+  local utf_line = "[go](deep/café"
+  local utf_items = complete.items(ix, "sub/a.md", utf_line, 0, #utf_line)
+  T.eq(new_texts(utf_items), { "deep/caf%C3%A9%20%281%29.md" })
+
+  -- Comments, code spans, and obsidian-only contexts yield no items.
+  T.eq(complete.items(ix, "sub/a.md", "<!-- [go](", 0, 10), {})
+  T.eq(complete.items(ix, "sub/a.md", "[[My", 0, 4), {})
+  T.eq(complete.items(ix, "sub/a.md", "text #al", 0, 8), {})
+end)
+
+T.test("unicode note names fold case when matching prefix", function()
+  local ix = index.new("/vault", "obsidian")
+  ix:set("Überblick.md", { "# Start" })
+  local line = "[[über"
+  local items = complete.items(ix, "Other.md", line, 0, #line)
+  T.eq(new_texts(items), { "Überblick]]" })
 end)
