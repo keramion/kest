@@ -275,27 +275,44 @@ local function alignments(line, from)
   return align[1] and align or nil
 end
 
+-- The column behind the `depth` quote markers of a parsed line.
+local function quote_end(line, depth)
+  local _, off = quote_prefix(line, depth)
+  return off
+end
+
 -- Tables need the line after the header, so they are found once every line has
 -- its own kind. Only paragraph lines can be rows: any other block ends a table.
-local function add_tables(src, out, offs)
+-- Scanning starts at line `from`, which no table may reach into from above. Lines
+-- behind `parsed` were classified by an earlier scan, so once this one stands
+-- where that one stood too, the rest is already right.
+local function add_tables(src, out, from, parsed)
   local function is_row(i, depth)
     local l = out[i]
-    return l ~= nil and l.kind == "para" and l.quote == depth
+    return l ~= nil and (l.kind == "para" or l.kind == "table") and l.quote == depth
   end
 
   -- Four or more columns of indent make indented code, not a table.
   local function indented(i)
-    return content_col(src[i]:sub(offs[i] + 1)) > 3
+    return content_col(src[i]:sub(quote_end(src[i], out[i].quote) + 1)) > 3
   end
 
-  local i = 1
-  while i < #src do
+  local function cells_of(i)
+    return row_cells(src[i], quote_end(src[i], out[i].quote))
+  end
+
+  local i = from
+  while i <= #src do
+    if i > parsed and not (out[i].table and out[i].table.first ~= i - 1) then
+      return
+    end
+
     local depth = out[i].quote
     local align, cells
     if is_row(i, depth) and is_row(i + 1, depth) and not out[i].callout then
       if not (indented(i) or indented(i + 1)) then
-        align = alignments(src[i + 1], offs[i + 1])
-        cells = align and row_cells(src[i], offs[i])
+        align = alignments(src[i + 1], quote_end(src[i + 1], depth))
+        cells = align and cells_of(i)
       end
     end
 
@@ -311,92 +328,249 @@ local function add_tables(src, out, offs)
           last = stop - 1,
           row = row == i and "head" or row == i + 1 and "delim" or "body",
           align = align,
-          cells = row_cells(src[row], offs[row]),
+          cells = cells_of(row),
         }
       end
       i = stop
     else
+      if out[i].table then
+        out[i].kind, out[i].table = "para", nil
+      end
       i = i + 1
     end
   end
 end
+
+-- What one line hands on to the next. A state is never changed once made, so
+-- that the many lines which change nothing share it.
+--   fence, closer   the open fence or the delimiter of the open comment block
+--   depth           quote depth of that block, 0 without one
+--   previous        quote depth of the line
+--   in_list         indented lines can still belong to a list item
+local INITIAL = { depth = 0, previous = 0, in_list = false }
+
+local function next_state(state, fence, closer, depth, previous, in_list)
+  if not (fence or closer) then
+    depth = 0
+  end
+  if
+    fence == state.fence
+    and closer == state.closer
+    and depth == state.depth
+    and previous == state.previous
+    and in_list == state.in_list
+  then
+    return state
+  end
+  return { fence = fence, closer = closer, depth = depth, previous = previous, in_list = in_list }
+end
+
+local function same_state(a, b)
+  local f, g = a.fence, b.fence
+  return a.closer == b.closer
+    and a.depth == b.depth
+    and a.previous == b.previous
+    and a.in_list == b.in_list
+    and (f == g or (f ~= nil and g ~= nil and f.char == g.char and f.length == g.length and f.indent == g.indent))
+end
+
+-- Classifies a line that follows `state` and is not part of the frontmatter.
+-- Returns its entry and the state behind it.
+local function step(state, line, profile)
+  local fence, closer = state.fence, state.closer
+  local block_depth, in_list = state.depth, state.in_list
+
+  local limit = (fence or closer) and block_depth or math.huge
+  local depth, off = quote_prefix(line, limit)
+  -- Leaving a quote ends every block inside it.
+  if (fence or closer) and depth < block_depth then
+    fence, closer = nil, nil
+    depth, off = quote_prefix(line, math.huge)
+  end
+  local body = line:sub(off + 1)
+
+  local out
+  if fence then
+    if closes_fence(line, off, fence) then
+      out = entry("fence", "fence", off + content_col(body))
+      fence = nil
+    else
+      out = entry("code", "code", off)
+    end
+  elseif closer then
+    out = entry("comment", "comment", off)
+    local _, last = body:find(closer, 1, true)
+    if last then
+      closer = opens_comment(body:sub(last + 1), profile)
+    end
+  else
+    block_depth = depth
+    local opened, lang = opening_fence(line, off, in_list)
+    if opened then
+      in_list = opened.item or (in_list and opened.indent > 0)
+      -- Only the opening line asks for it, and states must compare by what counts.
+      opened.item = nil
+      fence = opened
+      out = entry("fence", "fence", off + content_col(body))
+      out.lang = lang
+    else
+      local opener_col
+      closer, opener_col = opens_comment(body, profile)
+      out = block_entry(body, off, closer, profile)
+      -- A comment that opens behind text hides only the rest of this line.
+      if opener_col and out.ctx == "text" then
+        out.hidden_from = off + opener_col
+      end
+      if out.kind == "item" then
+        in_list = true
+      elseif out.kind ~= "blank" and content_col(body) == 0 then
+        in_list = false
+      end
+      if depth > state.previous and out.kind == "para" then
+        local found = callout(body, profile)
+        if found then
+          found.title_col = off + found.title_col
+          out.callout = found
+        end
+      end
+    end
+  end
+  out.quote = depth
+  return out, next_state(state, fence, closer, block_depth, depth, in_list)
+end
+
+--- Like `lines`, but keeps what `update` needs to follow later edits:
+--- `{src, profile, L, states, front_end}`, where `states[i]` is the parser state
+--- behind `src[i]`. The result takes over `src`.
+---@param src string[]
+---@param profile table
+---@return table
+local function tracked(src, profile)
+  local L, states = {}, {}
+  local front_end = frontmatter_end(src)
+  local state = INITIAL
+  for i, line in ipairs(src) do
+    if front_end and i <= front_end then
+      L[i] = entry("front", "front", 0)
+    else
+      L[i], state = step(state, line, profile)
+    end
+    states[i] = state
+  end
+  add_tables(src, L, 1, #src)
+  return { src = src, profile = profile, L = L, states = states, front_end = front_end }
+end
+M.tracked = tracked
 
 --- Classify every line of a note; `result[i]` describes `src[i]`.
 ---@param src string[]
 ---@param profile table
 ---@return table[]
 function M.lines(src, profile)
-  local out, offs = {}, {}
-  local front_end = frontmatter_end(src)
-  local fence, closer
-  -- Quote depth of the open fence or comment, and of the previous line.
-  local block_depth, previous = 0, 0
-  -- True while indented lines can still belong to a list item.
-  local in_list = false
+  return tracked(src, profile).L
+end
 
-  for i, line in ipairs(src) do
+-- Puts `items` in place of `list[first + 1 .. old_last]`.
+local function splice(list, first, old_last, items)
+  local count, delta = #list, #items - (old_last - first)
+  if delta ~= 0 then
+    table.move(list, old_last + 1, count, old_last + 1 + delta)
+    for i = count, count + delta + 1, -1 do
+      list[i] = nil
+    end
+  end
+  for i = 1, #items do
+    list[first + i] = items[i]
+  end
+end
+
+-- The frontmatter end of `src` after rows `[first, new_last)` changed, avoiding a
+-- search through the whole note where the earlier result already answers it.
+local function updated_front_end(src, front_end, first, new_last)
+  if front_end and first >= front_end then
+    return front_end
+  end
+  if not front_end and first > 0 and src[1] and src[1]:find("^%-%-%-[ \t]*$") then
+    -- There was no closing line, so only a changed one can be it now.
+    for i = math.max(first + 1, 2), new_last do
+      if src[i]:find("^%-%-%-[ \t]*$") or src[i]:find("^%.%.%.[ \t]*$") then
+        return i
+      end
+    end
+    return nil
+  end
+  return frontmatter_end(src)
+end
+
+--- Brings a `tracked` result up to date in place after its rows
+--- `[first, old_last)` were replaced by `new`. Only the lines from `first` until
+--- the parser agrees with the earlier result again are parsed.
+---@param result table
+---@param first integer
+---@param old_last integer
+---@param new string[]
+function M.update(result, first, old_last, new)
+  local src, L, states = result.src, result.L, result.states
+  local old_front = result.front_end
+  local new_last = first + #new
+  local delta = new_last - old_last
+  -- The earlier state before the first unchanged line, read before it is lost.
+  local earlier = states[old_last] or INITIAL
+
+  splice(src, first, old_last, new)
+  local blank = {}
+  for i = 1, #new do
+    blank[i] = false
+  end
+  splice(L, first, old_last, blank)
+  splice(states, first, old_last, blank)
+
+  local front_end = updated_front_end(src, old_front, first, new_last)
+  result.front_end = front_end
+  -- Gaining or losing the frontmatter changes lines above the edit as well.
+  local restart = (front_end == nil) == (old_front == nil) and first or 0
+
+  local state = restart > 0 and states[restart] or INITIAL
+  local stop = #src
+  -- Rows are 0-based here: row `j` is `src[j + 1]`.
+  for j = restart, #src - 1 do
+    if
+      j >= new_last
+      and j >= (front_end or 0)
+      and j - delta >= (old_front or 0)
+      and same_state(state, earlier)
+    then
+      stop = j
+      break
+    end
+    local i = j + 1
+    if j >= new_last then
+      earlier = states[i]
+    end
     if front_end and i <= front_end then
-      out[i], offs[i] = entry("front", "front", 0), 0
+      L[i] = entry("front", "front", 0)
     else
-      local limit = (fence or closer) and block_depth or math.huge
-      local depth, off = quote_prefix(line, limit)
-      -- Leaving a quote ends every block inside it.
-      if (fence or closer) and depth < block_depth then
-        fence, closer = nil, nil
-        depth, off = quote_prefix(line, math.huge)
-      end
-      local body = line:sub(off + 1)
+      L[i], state = step(state, src[i], result.profile)
+    end
+    states[i] = state
+  end
 
-      if fence then
-        if closes_fence(line, off, fence) then
-          out[i] = entry("fence", "fence", off + content_col(body))
-          fence = nil
-        else
-          out[i] = entry("code", "code", off)
-        end
-      elseif closer then
-        out[i] = entry("comment", "comment", off)
-        local _, last = body:find(closer, 1, true)
-        if last then
-          closer = opens_comment(body:sub(last + 1), profile)
-        end
-      else
-        block_depth = depth
-        local opened, lang = opening_fence(line, off, in_list)
-        if opened then
-          in_list = opened.item or (in_list and opened.indent > 0)
-          fence = opened
-          out[i] = entry("fence", "fence", off + content_col(body))
-          out[i].lang = lang
-        else
-          local opener_col
-          closer, opener_col = opens_comment(body, profile)
-          out[i] = block_entry(body, off, closer, profile)
-          -- A comment that opens behind text hides only the rest of this line.
-          if opener_col and out[i].ctx == "text" then
-            out[i].hidden_from = off + opener_col
-          end
-          if out[i].kind == "item" then
-            in_list = true
-          elseif out[i].kind ~= "blank" and content_col(body) == 0 then
-            in_list = false
-          end
-          if depth > previous and out[i].kind == "para" then
-            local found = callout(body, profile)
-            if found then
-              found.title_col = off + found.title_col
-              out[i].callout = found
-            end
-          end
-        end
+  if delta ~= 0 then
+    for i = stop + 1, #src do
+      local tbl = L[i].table
+      if tbl then
+        tbl.first, tbl.last = tbl.first + delta, tbl.last + delta
       end
-      out[i].quote, offs[i] = depth, off
-      previous = depth
     end
   end
 
-  add_tables(src, out, offs)
-  return out
+  -- The line above the first parsed one may now head a table, or belong to one
+  -- that has to be read again from its header.
+  local from = math.max(restart, 1)
+  if restart > 0 and L[restart].table then
+    from = L[restart].table.first + 1
+  end
+  add_tables(src, L, from, stop)
 end
 
 -- The byte range of a text line that no comment hides. A comment block that

@@ -332,3 +332,113 @@ T.test("detach restores each window's own earlier conceallevel", function()
   api.nvim_buf_delete(note, { force = true })
   assert(ok, err)
 end)
+
+local parse = require("rustim.notes.parse")
+local marks = require("rustim.notes.marks")
+
+-- Counts the parses from scratch made while `fn` runs.
+local function full_parses(fn)
+  local tracked, count = parse.tracked, 0
+  parse.tracked = function(...)
+    count = count + 1
+    return tracked(...)
+  end
+  local ok, err = pcall(fn)
+  parse.tracked = tracked
+  assert(ok, err)
+  return count
+end
+
+local function check(buf, label)
+  local lines = api.nvim_buf_get_lines(buf, 0, -1, false)
+  local info = vim.fn.getwininfo(api.nvim_get_current_win())[1]
+  local row = api.nvim_win_get_cursor(0)[1] - 1
+  local opts = { nerd = vim.g.have_nerd_font ~= false, width = info.width - info.textoff }
+  local expected = vim.tbl_filter(function(mark)
+    return mark[1] ~= row
+  end, marks.compute(lines, parse.lines(lines, obsidian), 0, #lines, obsidian, opts))
+  T.eq(render.window_marks(0, 0, #lines), expected, label)
+end
+
+T.test("edits are parsed incrementally, also several before one redraw", function()
+  local note = buffer({ "**a**", "", "| a |", "|---|", "| 1 |", "", "**b**", "```", "**c**", "```", "**d**" })
+  render.attach(note, obsidian)
+  local count = full_parses(function()
+    api.nvim_buf_set_lines(note, 7, 8, false, {})
+    check(note, "one edit")
+    api.nvim_buf_set_lines(note, 9, 9, false, { "%%", "x" })
+    api.nvim_buf_set_lines(note, 0, 0, false, { "---", "k: v", "---" })
+    api.nvim_buf_set_lines(note, 7, 9, false, { "long cell | b", "-|-" })
+    api.nvim_buf_set_lines(note, -1, -1, false, { "**e**" })
+    check(note, "several edits")
+    api.nvim_buf_set_lines(note, 1, 5, false, {})
+    api.nvim_buf_set_text(note, 0, 0, 0, 0, { "> ", "" })
+    check(note, "overlapping edits")
+    vim.cmd("silent undo")
+    check(note, "undo")
+  end)
+  T.eq(count, 0)
+  wipe(note)
+end)
+
+T.test("random edits between redraws draw what a full parse draws", function()
+  local pieces = { "", "**a**", "```", "%%", "---", "> [!note] t", "- [ ] x", "| a | b |", "|---|---|", "<!--", "-->" }
+  local note = buffer({ "**a**" })
+  render.attach(note, obsidian)
+  math.randomseed(7)
+  for round = 1, 300 do
+    for _ = 1, math.random(1, 4) do
+      local count = api.nvim_buf_line_count(note)
+      local first = math.random(0, count)
+      local last = math.min(count, first + math.random(0, count > 20 and 6 or 2))
+      local new = {}
+      for i = 1, math.random(0, 3) do
+        new[i] = pieces[math.random(#pieces)]
+      end
+      api.nvim_buf_set_lines(note, first, last, false, new)
+    end
+    check(note, "round " .. round)
+  end
+  wipe(note)
+end)
+
+-- The bound is far above the 2 ms budget of bench.lua, so that a slow machine
+-- does not fail it; the figure printed is what to compare with the budget.
+T.test("marks after an edit in a long note stay fast", function()
+  local lines = {}
+  while #lines < 5000 do
+    vim.list_extend(lines, {
+      "## Section", "Text with **bold**, `code`, #topic and [[link]].", "- [ ] a task ^b",
+      "> [!note] Callout", "> quoted", "", "| a | b |", "|---|---|", "| 1 | 2 |", "",
+    })
+  end
+  local note = buffer(lines)
+  render.attach(note, obsidian)
+  render.window_marks(0, 0, 40)
+  local worst = 0
+  for i = 1, 20 do
+    local start = vim.uv.hrtime()
+    api.nvim_buf_set_lines(note, i, i + 1, false, { "edited " .. i })
+    render.window_marks(0, 0, 40)
+    worst = math.max(worst, (vim.uv.hrtime() - start) / 1e6)
+  end
+  io.write(("  worst edit and marks on %d lines: %.2f ms\n"):format(#lines, worst))
+  assert(worst < 20, worst)
+  wipe(note)
+end)
+
+T.test("a reload is parsed from scratch", function()
+  local root = T.vault({ ["a.md"] = "**a**\n**b**\n" })
+  vim.cmd.edit(vim.fn.fnameescape(root .. "/a.md"))
+  local note = api.nvim_get_current_buf()
+  render.attach(note, obsidian)
+  local fd = assert(io.open(root .. "/a.md", "w"))
+  fd:write("```\n**b**\n**c**\n")
+  fd:close()
+  local count = full_parses(function()
+    vim.cmd("silent edit!")
+    check(note, "reload")
+  end)
+  assert(count > 0, "no full parse after a reload")
+  wipe(note)
+end)
