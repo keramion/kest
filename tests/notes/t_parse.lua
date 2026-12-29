@@ -497,3 +497,70 @@ T.test("props: input through text.lines with CRLF and BOM", function()
   T.eq(d.props, { title = "x", tags = { "a" } })
   T.eq(each(d.tags, "name"), { "a", "b" })
 end)
+
+-- A trailing-hash pattern backtracks quadratically on long space runs and hangs Neovim.
+T.test("parse.document handles a heading with 20k spaces without quadratic slowdown", function()
+  local src = { "# " .. string.rep(" ", 20000) .. "a" }
+  local start = vim.uv.hrtime()
+  local d = parse.document(src, obsidian)
+  local elapsed_ms = (vim.uv.hrtime() - start) / 1e6
+  T.eq(d.headings[1].text, "a")
+  assert(elapsed_ms < 100, string.format("heading parse took %.1f ms", elapsed_ms))
+end)
+
+-- A naive fallback near MAX_LINE would leak links after `%%`.
+T.test("parse.document hides links after an unclosed %% on a 4094-byte line", function()
+  local line = string.rep("a", 4081) .. "%% [[secret]]"
+  T.eq(#line, 4094)
+  T.eq(parse.document({ line, "%%" }, obsidian).links, {})
+end)
+
+-- Otherwise `%%` inside backticks opens a comment block and hides the rest of the note.
+T.test("parse.lines does not open a comment block from code-quoted %% on a 4094-byte line", function()
+  local line = string.rep("a", 4086) .. " `%%` ok"
+  T.eq(#line, 4094)
+  local d = parse.document({ line, "# visible heading" }, obsidian)
+  T.eq(#d.headings, 1)
+  T.eq(d.headings[1].text, "visible heading")
+end)
+
+-- CommonMark 2.2 and 4.5: a leading tab expands to 4 columns.
+T.test("parse.lines does not close a column-0 fence with a tab-indented fence line", function()
+  T.eq(kinds({ "```lua", "\t```", "```", "# after" }, gfm), { "fence", "code", "fence", "heading" })
+  T.eq(kinds({ "```", "  \t```", "```" }, gfm), { "fence", "code", "fence" })
+end)
+
+T.test("tab stops for fences count from the start of the line", function()
+  T.eq(kinds({ "\t```" }, gfm), { "para" })
+  -- Behind `> ` a tab reaches column 4, which is only two columns of indent.
+  T.eq(kinds({ "> \t```", "> x", "> ```" }, gfm), { "fence", "code", "fence" })
+  T.eq(kinds({ ">\t```", "> ```" }, gfm), { "fence", "fence" })
+  T.eq(kinds({ ">\t\t```" }, gfm), { "para" })
+  -- The item's content starts at column 4, so its closer may sit up to column 7.
+  T.eq(kinds({ "-\t```", "\t  ```", "# after" }, gfm), { "fence", "fence", "heading" })
+end)
+
+-- CommonMark 4.2: a tab may follow the opening hashes as well as a space.
+T.test("parse.lines recognizes an ATX heading separated by a tab", function()
+  local L = parse.lines({ "#\tTitle" }, gfm)
+  T.eq(L[1].kind, "heading")
+  T.eq(L[1].level, 1)
+end)
+
+T.test("long blank runs stay fast in blank and closed headings", function()
+  local gap = string.rep(" \t", 20000)
+  local start = vim.uv.hrtime()
+  local d = parse.document({ "#" .. gap, "#" .. gap .. "##" .. gap, "# a" .. gap .. "b", "```" .. gap .. "`" }, obsidian)
+  local elapsed_ms = (vim.uv.hrtime() - start) / 1e6
+  T.eq({ d.headings[1].text, d.headings[2].text }, { "", "" })
+  assert(elapsed_ms < 500, string.format("took %.1f ms", elapsed_ms))
+end)
+
+T.test("closing_hashes needs a blank before the closing run", function()
+  T.eq(parse.closing_hashes("# a ##  ", 1), 3)
+  T.eq(parse.closing_hashes("# a\t#", 1), 3)
+  T.eq(parse.closing_hashes("# #", 1), 1)
+  T.eq(parse.closing_hashes("# a#", 1), nil)
+  T.eq(parse.closing_hashes("# a", 1), nil)
+  T.eq(parse.closing_hashes("#", 1), nil)
+end)

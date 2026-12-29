@@ -369,7 +369,9 @@ local function add_urls(line, opaque, taken, spans)
     local scheme = line:match("^%a+://", at)
     local word_before = s > 0 and line:sub(s, s):find("%w")
     local web = scheme and (scheme:lower() == "http://" or scheme:lower() == "https://")
-    if web and not word_before and not (in_any(opaque, s) or in_any(taken, s)) then
+    -- A redirect or archive address holds a second one, which is not its own link.
+    local nested = spans[#spans] and s < spans[#spans].e
+    if web and not (word_before or nested or in_any(opaque, s) or in_any(taken, s)) then
       local url = line:match('^[^%s%c<>"`]+', at)
       local angle = s > 0
         and line:byte(s) == 60 -- "<"
@@ -421,10 +423,33 @@ local function destination_ranges(wikis, links, urls)
   return ranges
 end
 
+-- Vim classes the zero-width (non-)joiner as punctuation, but they sit inside
+-- words and emoji.
+local JOINERS = { ["\226\128\140"] = true, ["\226\128\141"] = true }
+
+-- The part of `run` before its first Unicode blank or punctuation.
+local function tag_name(run)
+  local from = 1
+  while true do
+    local at = run:find("[\128-\255]", from)
+    if not at then
+      return run
+    end
+    local last = at + vim.str_utf_end(run, at)
+    local char = run:sub(at, last)
+    -- 0 is blank, 1 punctuation; emoji and the letters of every script are higher.
+    if vim.fn.charclass(char) <= 1 and not JOINERS[char] then
+      return run:sub(1, at - 1)
+    end
+    from = last + 1
+  end
+end
+
 local function add_tags(line, hidden, spans)
-  for at, name in line:gmatch("()#([%w_/\128-\255%-]+)") do
+  for at, run in line:gmatch("()#([%w_/\128-\255%-]+)") do
     local s = at - 1
     local starts_word = s == 0 or line:sub(s, s):find("^[ \t(]")
+    local name = tag_name(run)
     -- Digits alone are an issue or item number.
     if starts_word and name:find("%D") and not in_any(hidden, s) then
       local e = s + 1 + #name
@@ -610,12 +635,7 @@ local function add_emphasis(line, hidden, containers, spans)
   end
 end
 
---- Spans of `line`, sorted by `s`. Code spans and emphasis are part of every
---- flavor; the other kinds depend on `profile`.
-function M.scan(line, profile)
-  if #line > M.MAX_LINE then
-    return {}
-  end
+local function parse_line(line, profile)
   local opaque = opaque_spans(line)
   local wikis, links, urls = links_and_urls(line, profile, opaque)
   -- Comments and destinations depend on each other, so the destinations are
@@ -652,6 +672,35 @@ function M.scan(line, profile)
     return a.s < b.s
   end)
   return spans
+end
+
+--- Spans of `line`, sorted by `s`. Code spans and emphasis are part of every
+--- flavor; the other kinds depend on `profile`.
+function M.scan(line, profile)
+  if #line > M.MAX_LINE then
+    return {}
+  end
+  return parse_line(line, profile)
+end
+
+--- The column of the `%%` that leaves a comment open on `line`, or nil.
+function M.open_percent(line, profile)
+  if not (profile.comments and line:find("%%", 1, true)) then
+    return nil
+  end
+  if #line > M.MAX_LINE then
+    -- Such a line has no inline constructs, so the exact column cannot matter.
+    return select(2, line:gsub("%%%%", "")) % 2 == 1 and #line or nil
+  end
+  -- An appended closer yields a comment reaching the end only if some `%%` was
+  -- still waiting for one. The probe skips the length limit, which is about the
+  -- line as written.
+  local probe = line .. " %%"
+  for _, span in ipairs(parse_line(probe, profile)) do
+    if span.kind == "comment" and span.e == #probe then
+      return span.s
+    end
+  end
 end
 
 return M

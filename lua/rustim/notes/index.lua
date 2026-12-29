@@ -129,9 +129,10 @@ function Index:remove(rel)
 end
 
 -- The path and stat of `rel` if it is a regular file that listing would report:
--- inside the root, outside skipped folders and reached without any symlink.
+-- inside an indexable root, outside skipped folders and reached without any
+-- symlink.
 local function disk_file(root, rel)
-  if vault.excluded(rel) or not vault.inside(root, rel) then
+  if vault.excluded_root(root) or vault.excluded(rel) or not vault.inside(root, rel) then
     return nil
   end
   local path, st = root, nil
