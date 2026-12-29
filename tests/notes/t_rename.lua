@@ -809,3 +809,379 @@ T.test("heading rename uses dirty buffers and avoids overlapping self-link in he
   vim.api.nvim_buf_delete(bufa, { force = true })
   vim.api.nvim_buf_delete(bufb, { force = true })
 end)
+
+local function read_file(path)
+  local fd = assert(vim.uv.fs_open(path, "r", 0))
+  local st = assert(vim.uv.fs_fstat(fd))
+  local data = st.size > 0 and assert(vim.uv.fs_read(fd, st.size, 0)) or ""
+  assert(vim.uv.fs_close(fd))
+  return data
+end
+
+local function file_mode(path)
+  local st = assert(vim.uv.fs_lstat(path))
+  return bit.band(st.mode, 511)
+end
+
+local function has_failed_for(res, rel)
+  for _, item in ipairs(res.failed) do
+    if item[1] == rel and type(item[2]) == "string" and item[2] ~= "" then
+      return true
+    end
+  end
+  return false
+end
+
+local function list_tmp_files(dir)
+  local found = {}
+  for name in vim.fs.dir(dir, { depth = math.huge }) do
+    if name:sub(-11) == ".rustim-tmp" then
+      found[#found + 1] = name
+    end
+  end
+  return found
+end
+
+T.test("describe summarizes move, sorted edits, and skipped count", function()
+  T.eq(rename.describe(nil), {})
+  T.eq(rename.describe({ edits = {}, skipped = 0 }), {})
+  T.eq(rename.describe({
+    move = { from = "old.md", to = "sub/new.md" },
+    edits = {
+      ["z.md"] = {
+        { line = 0, col = 0, end_col = 3, old = "old", new = "new" },
+        { line = 1, col = 0, end_col = 3, old = "old", new = "new" },
+      },
+      ["a.md"] = {
+        { line = 0, col = 0, end_col = 3, old = "old", new = "new" },
+      },
+      ["empty.md"] = {},
+    },
+    skipped = 2,
+  }), {
+    "move old.md -> sub/new.md",
+    "edit a.md (1 change)",
+    "edit z.md (2 changes)",
+    "warning: 2 files skipped during indexing (not updated)",
+  })
+
+  local one_skip = rename.describe({ edits = {}, skipped = 1 })
+  T.eq(one_skip, {
+    "warning: 1 file skipped during indexing (not updated)",
+  })
+end)
+
+T.test("apply refuses everything when an affected buffer is modified", function()
+  local files = {
+    ["old.md"] = "# Old\n",
+    ["ref.md"] = "See [[old]].\n",
+  }
+  local ix, root = build_ix(files, "obsidian")
+  local plan = assert(rename.plan(ix, note_req("old.md", "new.md")))
+
+  local buf_ref = vim.fn.bufadd(root .. "/ref.md")
+  vim.fn.bufload(buf_ref)
+  vim.api.nvim_buf_set_lines(buf_ref, 0, -1, false, { "Unsaved [[old]]!" })
+  T.eq(vim.bo[buf_ref].modified, true)
+
+  local res = rename.apply(ix, plan)
+  T.eq(res.done, {})
+  assert(has_failed_for(res, "ref.md"), "expected failure for modified ref.md: " .. vim.inspect(res))
+  assert(vim.uv.fs_lstat(root .. "/old.md") ~= nil, "old.md must remain")
+  T.eq(vim.uv.fs_lstat(root .. "/new.md"), nil, "new.md must not be created")
+  T.eq(read_file(root .. "/ref.md"), "See [[old]].\n")
+
+  vim.api.nvim_buf_delete(buf_ref, { force = true })
+
+  -- Also refuse when the moved file itself has a modified loaded buffer.
+  local buf_old = vim.fn.bufadd(root .. "/old.md")
+  vim.fn.bufload(buf_old)
+  vim.api.nvim_buf_set_lines(buf_old, 0, -1, false, { "# Unsaved" })
+  local res2 = rename.apply(ix, plan)
+  T.eq(res2.done, {})
+  assert(has_failed_for(res2, "old.md"), "expected failure for modified old.md: " .. vim.inspect(res2))
+  assert(vim.uv.fs_lstat(root .. "/old.md") ~= nil)
+  T.eq(vim.uv.fs_lstat(root .. "/new.md"), nil)
+  T.eq(read_file(root .. "/ref.md"), "See [[old]].\n")
+
+  vim.api.nvim_buf_delete(buf_old, { force = true })
+end)
+
+T.test("apply refuses everything when a file changed on disk since planning", function()
+  local files = {
+    ["old.md"] = "# Old\n",
+    ["ref1.md"] = "See [[old]].\n",
+    ["ref2.md"] = "Also [[old]].\n",
+  }
+  local ix, root = build_ix(files, "obsidian")
+  local plan = assert(rename.plan(ix, note_req("old.md", "new.md")))
+
+  -- Mutate ref2.md after planning so old text no longer matches.
+  local fd = assert(vim.uv.fs_open(root .. "/ref2.md", "w", 420))
+  assert(vim.uv.fs_write(fd, "Changed [[other]].\n", 0))
+  assert(vim.uv.fs_close(fd))
+
+  local res = rename.apply(ix, plan)
+  T.eq(res.done, {})
+  assert(has_failed_for(res, "ref2.md"), "expected failure for changed ref2.md: " .. vim.inspect(res))
+  assert(vim.uv.fs_lstat(root .. "/old.md") ~= nil, "old.md must not be moved")
+  T.eq(vim.uv.fs_lstat(root .. "/new.md"), nil, "new.md must not exist")
+  T.eq(read_file(root .. "/ref1.md"), "See [[old]].\n", "ref1.md must stay untouched")
+  T.eq(read_file(root .. "/ref2.md"), "Changed [[other]].\n")
+end)
+
+T.test("apply refuses everything when destination already exists", function()
+  local files = {
+    ["old.md"] = "# Old\n",
+    ["ref.md"] = "See [[old]].\n",
+  }
+  local ix, root = build_ix(files, "obsidian")
+  local plan = assert(rename.plan(ix, note_req("old.md", "new.md")))
+
+  -- Regular file created after plan.
+  local fd = assert(vim.uv.fs_open(root .. "/new.md", "w", 420))
+  assert(vim.uv.fs_write(fd, "existing\n", 0))
+  assert(vim.uv.fs_close(fd))
+
+  local res = rename.apply(ix, plan)
+  T.eq(res.done, {})
+  assert(has_failed_for(res, "new.md"), "expected failure for existing destination: " .. vim.inspect(res))
+  assert(vim.uv.fs_lstat(root .. "/old.md") ~= nil)
+  T.eq(read_file(root .. "/new.md"), "existing\n")
+  T.eq(read_file(root .. "/ref.md"), "See [[old]].\n")
+
+  -- Dangling symlink at destination.
+  assert(vim.uv.fs_unlink(root .. "/new.md"))
+  assert(vim.uv.fs_symlink(root .. "/missing.md", root .. "/new.md"))
+  local res2 = rename.apply(ix, plan)
+  T.eq(res2.done, {})
+  assert(#res2.failed > 0, "expected failure for dangling symlink at destination")
+  assert(vim.uv.fs_lstat(root .. "/old.md") ~= nil)
+  T.eq(read_file(root .. "/ref.md"), "See [[old]].\n")
+end)
+
+T.test("apply refuses symlinks as source, edited target, or destination parent", function()
+  local files = {
+    ["old.md"] = "# Old\n",
+    ["real_ref.md"] = "See [[old]].\n",
+    ["ref.md"] = "See [[old]].\n",
+  }
+  local ix, root = build_ix(files, "obsidian")
+  local plan = assert(rename.plan(ix, note_req("old.md", "new.md")))
+
+  -- Replace ref.md with a symlink to real_ref.md after planning.
+  assert(vim.uv.fs_unlink(root .. "/ref.md"))
+  assert(vim.uv.fs_symlink(root .. "/real_ref.md", root .. "/ref.md"))
+
+  local res = rename.apply(ix, plan)
+  T.eq(res.done, {})
+  assert(has_failed_for(res, "ref.md"), "expected symlink refusal for ref.md: " .. vim.inspect(res))
+  assert(vim.uv.fs_lstat(root .. "/old.md") ~= nil)
+  T.eq(vim.uv.fs_lstat(root .. "/new.md"), nil)
+  T.eq(read_file(root .. "/real_ref.md"), "See [[old]].\n")
+
+  -- Replace old.md with a symlink.
+  assert(vim.uv.fs_unlink(root .. "/ref.md"))
+  assert(vim.uv.fs_rename(root .. "/real_ref.md", root .. "/ref.md"))
+  local files2 = { ["old.md"] = "# Old\n", ["real_old.md"] = "# Old\n" }
+  local ix2, root2 = build_ix(files2, "obsidian")
+  local plan2 = assert(rename.plan(ix2, note_req("old.md", "new.md")))
+  assert(vim.uv.fs_unlink(root2 .. "/old.md"))
+  assert(vim.uv.fs_symlink(root2 .. "/real_old.md", root2 .. "/old.md"))
+  local res2 = rename.apply(ix2, plan2)
+  T.eq(res2.done, {})
+  assert(has_failed_for(res2, "old.md"), "expected symlink refusal for old.md: " .. vim.inspect(res2))
+  assert(vim.uv.fs_lstat(root2 .. "/real_old.md") ~= nil)
+
+  -- Symlink destination parent directory.
+  local ix3, root3 = build_ix({ ["old.md"] = "# Old\n" }, "obsidian")
+  vim.fn.mkdir(root3 .. "/real_dir", "p")
+  assert(vim.uv.fs_symlink(root3 .. "/real_dir", root3 .. "/sym_dir"))
+  local res3 = rename.apply(ix3, {
+    move = { from = "old.md", to = "sym_dir/new.md" },
+    edits = {},
+    skipped = 0,
+  })
+  T.eq(res3.done, {})
+  assert(#res3.failed > 0, "expected symlink parent refusal")
+  assert(vim.uv.fs_lstat(root3 .. "/old.md") ~= nil)
+end)
+
+T.test("apply handles EXDEV fallback via copyfile excl + unlink and aborts edits on move failure", function()
+  local files = {
+    ["old.md"] = "# Old\n",
+    ["ref.md"] = "See [[old]].\n",
+  }
+  local ix, root = build_ix(files, "obsidian")
+  local plan = assert(rename.plan(ix, note_req("old.md", "new.md")))
+
+  local uv = vim.uv
+  local orig_link = uv.fs_link
+  local orig_copy = uv.fs_copyfile
+  local copy_called, excl_seen = false, false
+
+  -- First verify move failure aborts all edits.
+  uv.fs_link = function() return nil, "EPERM: operation not permitted", "EPERM" end
+  local fail_ok, fail_res = pcall(rename.apply, ix, plan)
+  uv.fs_link = orig_link
+  assert(fail_ok, fail_res)
+  T.eq(fail_res.done, {})
+  assert(has_failed_for(fail_res, "old.md"), "expected move failure: " .. vim.inspect(fail_res))
+  assert(uv.fs_lstat(root .. "/old.md") ~= nil)
+  T.eq(uv.fs_lstat(root .. "/new.md"), nil)
+  T.eq(read_file(root .. "/ref.md"), "See [[old]].\n")
+
+  -- Now simulate EXDEV and verify copyfile uses excl=true and edits succeed.
+  uv.fs_link = function() return nil, "EXDEV: invalid cross-device link", "EXDEV" end
+  uv.fs_copyfile = function(src, dst, flags)
+    copy_called = true
+    excl_seen = type(flags) == "table" and flags.excl == true
+    return orig_copy(src, dst, flags)
+  end
+  local exdev_ok, exdev_res = pcall(rename.apply, ix, plan)
+  uv.fs_link = orig_link
+  uv.fs_copyfile = orig_copy
+  assert(exdev_ok, exdev_res)
+  T.eq(copy_called, true)
+  T.eq(excl_seen, true)
+  T.eq(exdev_res.failed, {})
+  T.eq(uv.fs_lstat(root .. "/old.md"), nil)
+  T.eq(read_file(root .. "/new.md"), "# Old\n")
+  T.eq(read_file(root .. "/ref.md"), "See [[new]].\n")
+end)
+
+T.test("apply rewrites via sibling .rustim-tmp files and preserves modes and line endings", function()
+  local files = {
+    ["old.md"] = "\xef\xbb\xbf# Old\r\n[[old]]\r\n",
+    ["ref.md"] = "See [[old]].\r\nno trailing",
+    ["exec.md"] = "Exec [[old]].\n",
+  }
+  local ix, root = build_ix(files, "obsidian")
+  assert(vim.uv.fs_chmod(root .. "/old.md", tonumber("600", 8)))
+  assert(vim.uv.fs_chmod(root .. "/ref.md", tonumber("664", 8)))
+  assert(vim.uv.fs_chmod(root .. "/exec.md", tonumber("755", 8)))
+
+  local expected_ref_mode = file_mode(root .. "/ref.md")
+  local expected_exec_mode = file_mode(root .. "/exec.md")
+  local expected_old_mode = file_mode(root .. "/old.md")
+
+  local plan = assert(rename.plan(ix, note_req("old.md", "sub/new.md")))
+
+  local uv = vim.uv
+  local orig_rename = uv.fs_rename
+  local seen_renames = {}
+  uv.fs_rename = function(src, dst)
+    seen_renames[#seen_renames + 1] = { src = src, dst = dst }
+    return orig_rename(src, dst)
+  end
+  local ok, res = pcall(rename.apply, ix, plan)
+  uv.fs_rename = orig_rename
+  assert(ok, res)
+  T.eq(res.failed, {})
+  T.eq(#seen_renames, 3)
+  for _, op in ipairs(seen_renames) do
+    T.eq(vim.fs.dirname(op.src), vim.fs.dirname(op.dst), "temp file must be sibling")
+    T.eq(op.src:sub(-11), ".rustim-tmp", "temp file must end with .rustim-tmp: " .. op.src)
+  end
+  T.eq(list_tmp_files(root), {}, "no temp files should remain")
+
+  T.eq(file_mode(root .. "/sub/new.md"), expected_old_mode)
+  T.eq(file_mode(root .. "/ref.md"), expected_ref_mode)
+  T.eq(file_mode(root .. "/exec.md"), expected_exec_mode)
+  T.eq(read_file(root .. "/sub/new.md"), "\xef\xbb\xbf# Old\r\n[[new]]\r\n")
+  T.eq(read_file(root .. "/ref.md"), "See [[new]].\r\nno trailing")
+  T.eq(read_file(root .. "/exec.md"), "Exec [[new]].\n")
+end)
+
+T.test("apply points open buffer at new path, :w succeeds, old stays absent, checktimes others, updates index", function()
+  local files = {
+    ["old.md"] = "# Old\n\n[[old]]\n",
+    ["ref.md"] = "Link [[old]].\n",
+  }
+  local ix, root = build_ix(files, "obsidian")
+  vim.cmd("edit " .. vim.fn.fnameescape(root .. "/old.md"))
+  local buf_old = vim.api.nvim_get_current_buf()
+  local buf_ref = vim.fn.bufadd(root .. "/ref.md")
+  vim.fn.bufload(buf_ref)
+
+  local plan = assert(rename.plan(ix, note_req("old.md", "sub/new.md")))
+  local res = rename.apply(ix, plan)
+  T.eq(res.failed, {})
+  T.eq(vim.uv.fs_lstat(root .. "/old.md"), nil)
+  assert(vim.uv.fs_lstat(root .. "/sub/new.md") ~= nil)
+
+  -- Open buffer moved to new path and reloaded updated content.
+  T.eq(vim.api.nvim_buf_get_name(buf_old), root .. "/sub/new.md")
+  T.eq(vim.bo[buf_old].modified, false)
+  T.eq(vim.api.nvim_buf_get_lines(buf_old, 0, -1, false), { "# Old", "", "[[new]]" })
+
+  -- :w writes to the new path and does not recreate the old path.
+  vim.api.nvim_buf_set_lines(buf_old, 0, -1, false, { "# Old", "", "[[new]] edited" })
+  vim.cmd("silent write")
+  T.eq(vim.uv.fs_lstat(root .. "/old.md"), nil, "old path must stay absent after :w")
+  T.eq(read_file(root .. "/sub/new.md"), "# Old\n\n[[new]] edited\n")
+
+  -- Other open unmodified buffer refreshed via checktime.
+  T.eq(vim.api.nvim_buf_get_lines(buf_ref, 0, -1, false), { "Link [[new]]." })
+
+  -- Index updated.
+  T.eq(ix.docs["old.md"], nil)
+  assert(ix.docs["sub/new.md"] ~= nil)
+  T.eq(ix.docs["ref.md"].links[1].target, "new")
+
+  -- Renaming back to the original path succeeds despite Neovim's unlisted ghost buffer.
+  local back_plan = assert(rename.plan(ix, note_req("sub/new.md", "old.md")))
+  local back_res = rename.apply(ix, back_plan)
+  T.eq(back_res.failed, {})
+  T.eq(vim.api.nvim_buf_get_name(buf_old), root .. "/old.md")
+  T.eq(vim.uv.fs_lstat(root .. "/sub/new.md"), nil)
+  assert(vim.uv.fs_lstat(root .. "/old.md") ~= nil)
+
+  vim.cmd("enew!")
+  vim.api.nvim_buf_delete(buf_old, { force = true })
+  vim.api.nvim_buf_delete(buf_ref, { force = true })
+end)
+
+T.test("apply reports per-file write failures without stopping remaining files", function()
+  local files = {
+    ["old.md"] = "# Old\n",
+    ["a_ref.md"] = "A [[old]].\n",
+    ["b_ref.md"] = "B [[old]].\n",
+  }
+  local ix, root = build_ix(files, "obsidian")
+  local plan = assert(rename.plan(ix, note_req("old.md", "new.md")))
+
+  local uv = vim.uv
+  local orig_rename = uv.fs_rename
+  uv.fs_rename = function(src, dst)
+    if dst == root .. "/a_ref.md" then
+      return nil, "EACCES: permission denied", "EACCES"
+    end
+    return orig_rename(src, dst)
+  end
+  local ok, res = pcall(rename.apply, ix, plan)
+  uv.fs_rename = orig_rename
+  assert(ok, res)
+
+  assert(has_failed_for(res, "a_ref.md"), "expected failure for a_ref.md: " .. vim.inspect(res))
+  T.eq(res.done, { "b_ref.md", "new.md" })
+  T.eq(read_file(root .. "/a_ref.md"), "A [[old]].\n")
+  T.eq(read_file(root .. "/b_ref.md"), "B [[new]].\n")
+  T.eq(list_tmp_files(root), {}, "failed temp file must be cleaned up")
+end)
+
+T.test("apply executes heading rename plans and updates index", function()
+  local files = {
+    ["a.md"] = "## Old\n\n[[#Old]]\n",
+    ["b.md"] = "[[a#Old]]\n",
+  }
+  local ix, root = build_ix(files, "obsidian")
+  local plan = assert(rename.plan(ix, heading_req("a.md", 0, "New Heading")))
+  local res = rename.apply(ix, plan)
+  T.eq(res.failed, {})
+  T.eq(res.done, { "a.md", "b.md" })
+  T.eq(read_file(root .. "/a.md"), "## New Heading\n\n[[#New Heading]]\n")
+  T.eq(read_file(root .. "/b.md"), "[[a#New Heading]]\n")
+  T.eq(ix.docs["a.md"].headings[1].text, "New Heading")
+  T.eq(ix.docs["b.md"].links[1].anchor, "New Heading")
+end)

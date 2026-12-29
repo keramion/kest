@@ -11,6 +11,19 @@ local vault = require("rustim.notes.vault")
 local uv = vim.uv
 local M = {}
 
+local DIR_MODE = tonumber("755", 8)
+local PERM_MASK = tonumber("777", 8)
+local READ_CHUNK = 65536
+local UTF8_BOM = "\239\187\191"
+local TMP_SUFFIX = ".rustim-tmp"
+local MAX_TMP_TRIES = 8
+
+-- Non-blocking open prevents a FIFO swapped in after lstat from hanging the editor.
+local OPEN_READ_FLAGS = "r"
+if uv.constants and uv.constants.O_RDONLY and uv.constants.O_NONBLOCK then
+  OPEN_READ_FLAGS = bit.bor(uv.constants.O_RDONLY, uv.constants.O_NONBLOCK)
+end
+
 local function is_md(s)
   return s:sub(-3) == ".md"
 end
@@ -717,6 +730,565 @@ function M.plan(ix, req)
     return plan_heading(ix, req)
   end
   return nil, "unsupported rename request"
+end
+
+local function check_no_symlink(real_root, rel, require_file)
+  local cur = real_root
+  local segs = split_segs(rel)
+  for i, seg in ipairs(segs) do
+    cur = (cur:sub(-1) == "/" and cur or (cur .. "/")) .. seg
+    local lst = uv.fs_lstat(cur)
+    if not lst then
+      if i < #segs and not require_file then
+        return true, nil
+      end
+      if require_file then
+        return false, "file does not exist"
+      end
+      return true, nil
+    end
+    if lst.type == "link" then
+      return false, "path is a symlink"
+    end
+    if i < #segs and lst.type ~= "directory" then
+      return false, "parent path is not a directory"
+    end
+    if i == #segs and require_file and lst.type ~= "file" then
+      return false, "not a regular file"
+    end
+  end
+  return true, nil
+end
+
+local function loaded_buffers_for(real_path)
+  local out = {}
+  for _, buf in ipairs(vim.api.nvim_list_bufs()) do
+    if vim.api.nvim_buf_is_valid(buf) and vim.api.nvim_buf_is_loaded(buf) then
+      if vault.local_path(buf) == real_path then
+        out[#out + 1] = buf
+      end
+    end
+  end
+  return out
+end
+
+local function has_modified_buffer(real_path)
+  for _, buf in ipairs(loaded_buffers_for(real_path)) do
+    if vim.bo[buf].modified then
+      return true
+    end
+  end
+  return false
+end
+
+local function read_raw(path, max_bytes)
+  local st, serr = uv.fs_lstat(path)
+  if not st then
+    return nil, serr
+  end
+  if st.type ~= "file" then
+    return nil, "not a regular file"
+  end
+  if st.size > max_bytes then
+    return nil, "file exceeds maximum size"
+  end
+  local fd, oerr = uv.fs_open(path, OPEN_READ_FLAGS, 0)
+  if not fd then
+    return nil, oerr
+  end
+  -- Re-check the opened descriptor in case the path changed between lstat and open.
+  local fst, fserr = uv.fs_fstat(fd)
+  if not fst then
+    uv.fs_close(fd)
+    return nil, fserr
+  end
+  if fst.type ~= "file" then
+    uv.fs_close(fd)
+    return nil, "not a regular file"
+  end
+  if fst.size > max_bytes then
+    uv.fs_close(fd)
+    return nil, "file exceeds maximum size"
+  end
+  local chunks, total = {}, 0
+  while true do
+    local ask = math.min((max_bytes - total) + 1, READ_CHUNK)
+    local chunk, rerr = uv.fs_read(fd, ask, total)
+    if not chunk then
+      uv.fs_close(fd)
+      return nil, rerr
+    end
+    if #chunk == 0 then
+      break
+    end
+    total = total + #chunk
+    if total > max_bytes then
+      uv.fs_close(fd)
+      return nil, "file exceeds maximum size"
+    end
+    chunks[#chunks + 1] = chunk
+  end
+  uv.fs_close(fd)
+  return table.concat(chunks), fst.mode
+end
+
+-- Mirrors text.lines (drops leading UTF-8 BOM and one trailing CR per line) so
+-- 0-based edit coordinates patch raw bytes without altering BOM or line endings.
+local function line_ranges(raw)
+  local i = (raw:sub(1, 3) == UTF8_BOM) and 4 or 1
+  local len = #raw
+  local ranges = {}
+  while i <= len do
+    local nl = raw:find("\n", i, true)
+    local stop = nl and (nl - 1) or len
+    if stop >= i and raw:byte(stop) == 13 then
+      stop = stop - 1
+    end
+    ranges[#ranges + 1] = { s = i, e = stop }
+    if not nl then
+      break
+    end
+    i = nl + 1
+  end
+  return ranges
+end
+
+local function apply_file_edits(raw, raw_edits)
+  if type(raw_edits) ~= "table" then
+    return nil, "invalid edits list"
+  end
+  if #raw_edits == 0 then
+    return raw, nil
+  end
+  local edits = vim.list_slice(raw_edits)
+  sort_edits(edits)
+  local ranges = line_ranges(raw)
+  local chunks = {}
+  local cursor = 1
+  local prev_line, prev_end = -1, -1
+
+  for _, edit in ipairs(edits) do
+    if type(edit) ~= "table"
+      or type(edit.line) ~= "number" or edit.line < 0 or math.floor(edit.line) ~= edit.line
+      or type(edit.col) ~= "number" or edit.col < 0 or math.floor(edit.col) ~= edit.col
+      or type(edit.end_col) ~= "number" or edit.end_col < edit.col or math.floor(edit.end_col) ~= edit.end_col
+      or type(edit.old) ~= "string" or type(edit.new) ~= "string"
+    then
+      return nil, "invalid edit entry"
+    end
+    local r = ranges[edit.line + 1]
+    if not r then
+      return nil, "file changed since plan: missing line " .. tostring(edit.line)
+    end
+    local line_len = r.e - r.s + 1
+    if edit.end_col > line_len then
+      return nil, "file changed since plan: column out of range"
+    end
+    if edit.line == prev_line and edit.col < prev_end then
+      return nil, "overlapping edits"
+    end
+    local es = r.s + edit.col
+    local ee = r.s + edit.end_col - 1
+    if raw:sub(es, ee) ~= edit.old then
+      return nil, "file changed since plan: expected '" .. edit.old .. "'"
+    end
+    chunks[#chunks + 1] = raw:sub(cursor, es - 1)
+    chunks[#chunks + 1] = edit.new
+    cursor = ee + 1
+    prev_line, prev_end = edit.line, edit.end_col
+  end
+  chunks[#chunks + 1] = raw:sub(cursor)
+  return table.concat(chunks), nil
+end
+
+local function ensure_dirs(real_root, dir)
+  if dir == real_root then
+    return {}, nil
+  end
+  local prefix = real_root:sub(-1) == "/" and real_root or (real_root .. "/")
+  if not vim.startswith(dir, prefix) then
+    return nil, "path is outside vault"
+  end
+  local created = {}
+  local cur = real_root
+  for seg in dir:sub(#prefix + 1):gmatch("[^/]+") do
+    cur = (cur:sub(-1) == "/" and cur or (cur .. "/")) .. seg
+    -- Refuse symlinks swapped in between preflight and mkdir.
+    local lst = uv.fs_lstat(cur)
+    if not lst then
+      local ok, err, name = uv.fs_mkdir(cur, DIR_MODE)
+      if not ok then
+        if name ~= "EEXIST" then
+          for i = #created, 1, -1 do
+            uv.fs_rmdir(created[i])
+          end
+          return nil, err
+        end
+        lst = uv.fs_lstat(cur)
+        if not lst or lst.type ~= "directory" then
+          for i = #created, 1, -1 do
+            uv.fs_rmdir(created[i])
+          end
+          return nil, "parent path is not a directory"
+        end
+      else
+        created[#created + 1] = cur
+      end
+    elseif lst.type ~= "directory" then
+      return nil, "parent path is not a directory"
+    end
+  end
+  return created, nil
+end
+
+local function move_file(real_root, from_path, to_path)
+  local created_dirs, derr = ensure_dirs(real_root, vim.fs.dirname(to_path))
+  if not created_dirs then
+    return false, derr
+  end
+  local function cleanup_dirs()
+    for i = #created_dirs, 1, -1 do
+      uv.fs_rmdir(created_dirs[i])
+    end
+  end
+
+  local linked, lerr, lname = uv.fs_link(from_path, to_path)
+  if linked then
+    local unlinked, uerr = uv.fs_unlink(from_path)
+    if not unlinked then
+      -- Remove the new link so the vault never ends up with duplicate copies.
+      uv.fs_unlink(to_path)
+      cleanup_dirs()
+      return false, uerr or "failed to unlink source file"
+    end
+    return true, nil
+  end
+  if lname ~= "EXDEV" then
+    cleanup_dirs()
+    return false, lerr or "failed to link destination file"
+  end
+
+  local copied, cerr = uv.fs_copyfile(from_path, to_path, { excl = true })
+  if not copied then
+    cleanup_dirs()
+    return false, cerr or "failed to copy file across devices"
+  end
+  local unlinked, uerr = uv.fs_unlink(from_path)
+  if not unlinked then
+    uv.fs_unlink(to_path)
+    cleanup_dirs()
+    return false, uerr or "failed to unlink source file after copy"
+  end
+  return true, nil
+end
+
+local function random_hex(nbytes)
+  local bytes = uv.random(nbytes)
+  if not bytes then
+    return tostring(uv.hrtime())
+  end
+  return (bytes:gsub(".", function(c)
+    return string.format("%02x", c:byte())
+  end))
+end
+
+local function open_tmp(target_path, perm)
+  local dir = vim.fs.dirname(target_path)
+  local base = vim.fs.basename(target_path)
+  for _ = 1, MAX_TMP_TRIES do
+    local suffix = random_hex(6) .. TMP_SUFFIX
+    local tmp_path = (#base <= 200) and (target_path .. "." .. suffix) or (dir .. "/." .. suffix)
+    -- "wx" guarantees a fresh sibling file and refuses to follow or clobber anything.
+    local fd, err, name = uv.fs_open(tmp_path, "wx", perm)
+    if fd then
+      return fd, tmp_path, nil
+    end
+    if name ~= "EEXIST" then
+      return nil, nil, err or "failed to create temp file"
+    end
+  end
+  return nil, nil, "failed to allocate unique temp file"
+end
+
+local function write_atomic(path, content, mode)
+  local perm = bit.band(mode, PERM_MASK)
+  local fd, tmp_path, oerr = open_tmp(path, perm)
+  if not fd then
+    return false, oerr
+  end
+  -- Bypass process umask so modes like 0664 or 0755 are preserved verbatim.
+  local cok, cerr = uv.fs_fchmod(fd, perm)
+  if not cok then
+    uv.fs_close(fd)
+    uv.fs_unlink(tmp_path)
+    return false, cerr or "failed to preserve file mode"
+  end
+  local offset = 0
+  while offset < #content do
+    local n, werr = uv.fs_write(fd, content:sub(offset + 1), offset)
+    if not n or n <= 0 then
+      uv.fs_close(fd)
+      uv.fs_unlink(tmp_path)
+      return false, werr or "short write"
+    end
+    offset = offset + n
+  end
+  local closed, clerr = uv.fs_close(fd)
+  if not closed then
+    uv.fs_unlink(tmp_path)
+    return false, clerr or "failed to close temp file"
+  end
+  -- Re-check right before rename so a symlink swapped in during write is never replaced.
+  local st = uv.fs_lstat(path)
+  if not st or st.type ~= "file" then
+    uv.fs_unlink(tmp_path)
+    return false, "target changed to non-regular file"
+  end
+  local renamed, rerr = uv.fs_rename(tmp_path, path)
+  if not renamed then
+    uv.fs_unlink(tmp_path)
+    return false, rerr or "failed to rename temp file"
+  end
+  return true, nil
+end
+
+-- Neovim keeps an unlisted, unloaded buffer behind after nvim_buf_set_name, which
+-- would make a later A -> B -> A rename fail with E95 unless we clear that ghost first.
+local function clear_ghost_buffer(path)
+  -- Compare literal names directly because vim.fn.bufnr treats path as a pattern.
+  for _, buf in ipairs(vim.api.nvim_list_bufs()) do
+    if vim.api.nvim_buf_is_valid(buf)
+      and not vim.api.nvim_buf_is_loaded(buf)
+      and not vim.bo[buf].buflisted
+      and not vim.bo[buf].modified
+      and vim.api.nvim_buf_get_name(buf) == path
+    then
+      pcall(vim.api.nvim_buf_delete, buf, { force = false })
+    end
+  end
+end
+
+--- Summarize a rename plan as human-readable lines.
+---@param plan table|nil
+---@return string[]
+function M.describe(plan)
+  if type(plan) ~= "table" then
+    return {}
+  end
+  local out = {}
+  if plan.move then
+    out[#out + 1] = string.format("move %s -> %s", plan.move.from, plan.move.to)
+  end
+  if type(plan.edits) == "table" then
+    local rels = vim.tbl_keys(plan.edits)
+    table.sort(rels)
+    for _, rel in ipairs(rels) do
+      local list = plan.edits[rel]
+      local n = type(list) == "table" and #list or 0
+      if n > 0 then
+        out[#out + 1] = string.format("edit %s (%d change%s)", rel, n, n == 1 and "" or "s")
+      end
+    end
+  end
+  if type(plan.skipped) == "number" and plan.skipped > 0 then
+    out[#out + 1] = string.format(
+      "warning: %d file%s skipped during indexing (not updated)",
+      plan.skipped,
+      plan.skipped == 1 and "" or "s"
+    )
+  end
+  return out
+end
+
+--- Execute a rename plan in four stages: preflight checks, file move, atomic
+--- rewrites via sibling `.rustim-tmp` files, and buffer/index updates.
+---@param ix table
+---@param plan table
+---@return { done: string[], failed: { [1]: string, [2]: string }[] }
+function M.apply(ix, plan)
+  local done, failed = {}, {}
+  local function fail(rel, reason)
+    failed[#failed + 1] = { rel, reason }
+  end
+
+  if type(ix) ~= "table" or type(ix.root) ~= "string" then
+    fail("", "invalid index")
+    return { done = done, failed = failed }
+  end
+  if type(plan) ~= "table" then
+    fail("", "invalid rename plan")
+    return { done = done, failed = failed }
+  end
+  local real_root = vault.inside(ix.root, ".")
+  if not real_root then
+    fail("", "vault root does not exist")
+    return { done = done, failed = failed }
+  end
+
+  -- (1) Preflight: refuse everything if any check fails.
+  local move_from, move_to, from_path, to_path
+  if plan.move ~= nil then
+    if type(plan.move) ~= "table" or type(plan.move.from) ~= "string" or type(plan.move.to) ~= "string" then
+      fail("", "invalid move entry")
+      return { done = done, failed = failed }
+    end
+    move_from, move_to = plan.move.from, plan.move.to
+    local fp, ferr = vault.writable(real_root, move_from)
+    if not fp then
+      fail(move_from, ferr or "source path is not writable")
+    else
+      local ok, serr = check_no_symlink(real_root, move_from, true)
+      if not ok then
+        fail(move_from, serr)
+      elseif has_modified_buffer(fp) then
+        fail(move_from, "buffer has unsaved changes")
+      else
+        from_path = fp
+      end
+    end
+
+    local tp, terr = vault.writable(real_root, move_to)
+    if not tp then
+      fail(move_to, terr or "destination path is not writable")
+    elseif from_path and tp == from_path then
+      fail(move_to, "source and target are the same")
+    else
+      local ok, serr = check_no_symlink(real_root, move_to, false)
+      if not ok then
+        fail(move_to, serr)
+      elseif uv.fs_lstat(tp) then
+        fail(move_to, "destination already exists")
+      elseif has_modified_buffer(tp) then
+        fail(move_to, "destination buffer has unsaved changes")
+      else
+        to_path = tp
+      end
+    end
+  end
+
+  local raw_edits = type(plan.edits) == "table" and plan.edits or {}
+  local edit_rels = vim.tbl_keys(raw_edits)
+  table.sort(edit_rels)
+
+  local prepared = {}
+  local checked_modified = {}
+  if from_path then
+    checked_modified[from_path] = true
+  end
+  for _, rel in ipairs(edit_rels) do
+    local file_edits = raw_edits[rel]
+    local path, werr = vault.writable(real_root, rel)
+    if not path then
+      fail(rel, werr or "path is not writable")
+    elseif to_path and path == to_path then
+      fail(rel, "destination already exists")
+    else
+      local sok, serr = check_no_symlink(real_root, rel, true)
+      if not sok then
+        fail(rel, serr)
+      elseif not checked_modified[path] and has_modified_buffer(path) then
+        fail(rel, "buffer has unsaved changes")
+      else
+        checked_modified[path] = true
+        local raw, mode_or_err = read_raw(path, index.MAX_BYTES)
+        if not raw then
+          fail(rel, mode_or_err or "cannot read file")
+        else
+          local updated, aerr = apply_file_edits(raw, file_edits)
+          if not updated then
+            fail(rel, aerr)
+          elseif #file_edits > 0 then
+            prepared[#prepared + 1] = {
+              rel = rel,
+              path = path,
+              content = updated,
+              mode = mode_or_err,
+            }
+          end
+        end
+      end
+    end
+  end
+
+  if #failed > 0 then
+    return { done = done, failed = failed }
+  end
+
+  -- (2) Move source file before editing; abort all edits if the move fails.
+  local moved = false
+  if move_from then
+    local mok, merr = move_file(real_root, from_path, to_path)
+    if not mok then
+      fail(move_from, merr or "move failed")
+      return { done = done, failed = failed }
+    end
+    moved = true
+  end
+
+  -- (3) Rewrite each affected file via a sibling .rustim-tmp file, preserving mode.
+  local move_had_edits = false
+  local other_entries = {}
+  for _, entry in ipairs(prepared) do
+    local is_moved = moved and entry.path == from_path
+    local target_rel = is_moved and move_to or entry.rel
+    local target_path = is_moved and to_path or entry.path
+    if is_moved then
+      move_had_edits = true
+    else
+      other_entries[#other_entries + 1] = entry
+    end
+    local wok, werr = write_atomic(target_path, entry.content, entry.mode)
+    if wok then
+      done[#done + 1] = target_rel
+    else
+      fail(target_rel, werr or "write failed")
+    end
+  end
+  if moved and not move_had_edits then
+    done[#done + 1] = move_to
+  end
+  table.sort(done)
+
+  -- (4) Update open buffers and refresh the index.
+  if moved then
+    for _, buf in ipairs(loaded_buffers_for(from_path)) do
+      clear_ghost_buffer(to_path)
+      local nok, nerr = pcall(vim.api.nvim_buf_set_name, buf, to_path)
+      if not nok then
+        fail(move_to, "buffer rename failed: " .. tostring(nerr))
+      else
+        local eok, eerr = pcall(vim.api.nvim_buf_call, buf, function()
+          vim.cmd("silent edit!")
+        end)
+        if not eok then
+          fail(move_to, "buffer reload failed: " .. tostring(eerr))
+        end
+      end
+    end
+    local rok, rerr = pcall(ix.remove, ix, move_from)
+    if not rok then
+      fail(move_from, "index remove failed: " .. tostring(rerr))
+    end
+    local lok, lerr = pcall(ix.reload, ix, move_to)
+    if not lok then
+      fail(move_to, "index reload failed: " .. tostring(lerr))
+    end
+  end
+
+  for _, entry in ipairs(other_entries) do
+    for _, buf in ipairs(loaded_buffers_for(entry.path)) do
+      local cok, cerr = pcall(vim.cmd, "silent checktime " .. buf)
+      if not cok then
+        fail(entry.rel, "checktime failed: " .. tostring(cerr))
+      end
+    end
+    local lok, lerr = pcall(ix.reload, ix, entry.rel)
+    if not lok then
+      fail(entry.rel, "index reload failed: " .. tostring(lerr))
+    end
+  end
+
+  return { done = done, failed = failed }
 end
 
 return M
