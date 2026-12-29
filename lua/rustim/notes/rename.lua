@@ -1152,6 +1152,21 @@ function M.describe(plan)
   return out
 end
 
+--- The notes of `plan` with unsaved changes. `apply` refuses these, so the prompt
+--- names them before asking for a confirmation that could not be honoured.
+---@return string[]
+local function unsaved_notes(ix, plan)
+  local rels = vim.tbl_keys(plan.edits or {})
+  if plan.move and not (plan.edits or {})[plan.move.from] then
+    rels[#rels + 1] = plan.move.from
+  end
+  table.sort(rels)
+  return vim.tbl_filter(function(rel)
+    local path = vault.inside(ix.root, rel)
+    return path ~= nil and has_modified_buffer(path)
+  end, rels)
+end
+
 --- Execute a rename plan in four stages: preflight checks, file move, atomic
 --- rewrites via sibling `.rustim-tmp` files, and buffer/index updates.
 ---@param ix table
@@ -1505,6 +1520,12 @@ function M.ui(ctx)
     local plan, perr = M.plan(ix, req)
     if not plan then
       notify(perr or "cannot plan rename")
+      return
+    end
+
+    local unsaved = unsaved_notes(ix, plan)
+    if unsaved[1] then
+      notify("save these notes first: " .. table.concat(unsaved, ", "))
       return
     end
 
