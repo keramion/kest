@@ -2,6 +2,7 @@
 local flavor = require("rustim.notes.flavor")
 local fsops = require("config.fsops")
 local platform = require("config.platform")
+local text = require("rustim.notes.text")
 
 local uv = vim.uv
 local M = {}
@@ -9,6 +10,11 @@ local M = {}
 local REMOTE_URI_PATTERN = "^%a[%w+.-]+://"
 local DIR_MODE = tonumber("755", 8)
 local FILE_MODE = tonumber("644", 8)
+local EXCLUDED_DIRS = { ".git", ".jj", ".obsidian", ".trash", "node_modules", "target" }
+local EXCLUDED_DIR_SET = {}
+for _, name in ipairs(EXCLUDED_DIRS) do
+  EXCLUDED_DIR_SET[name] = true
+end
 
 local function canon_real(p)
   if p == nil or p == "" then return nil end
@@ -281,6 +287,178 @@ function M.write_new(root, rel, text)
   local closed, cerr = uv.fs_close(fd)
   if not closed then return false, cerr end
   return true, nil
+end
+
+local function is_excluded_root(real_root)
+  if not real_root or platform.is_fs_root(real_root) then return true end
+  for _, candidate in ipairs({ vim.env.HOME, uv.os_homedir() }) do
+    if candidate and candidate ~= "" then
+      local h = canon_real(uv.fs_realpath(candidate) or candidate)
+      if h == real_root then return true end
+    end
+  end
+  return false
+end
+
+local function split_and_sort(rels)
+  local md, other = {}, {}
+  for _, rel in ipairs(rels) do
+    if rel:sub(-3) == ".md" then
+      md[#md + 1] = rel
+    else
+      other[#other + 1] = rel
+    end
+  end
+  table.sort(md)
+  table.sort(other)
+  return md, other
+end
+
+local function split_nul(data)
+  local out = {}
+  if not data or data == "" then return out end
+  local i = 1
+  local len = #data
+  while i <= len do
+    local z = data:find("\0", i, true)
+    local stop = z and (z - 1) or len
+    if stop >= i then
+      local rel = data:sub(i, stop)
+      if platform.is_win then rel = rel:gsub("\\", "/") end
+      if rel:sub(1, 2) == "./" then rel = rel:sub(3) end
+      if rel ~= "" then
+        out[#out + 1] = rel
+      end
+    end
+    if not z then break end
+    i = z + 1
+  end
+  return out
+end
+
+local function list_with_fs_dir(real_root, cb)
+  local rels = {}
+  local opts = {
+    depth = math.huge,
+    follow = false,
+    skip = function(dir_name)
+      return not EXCLUDED_DIR_SET[vim.fs.basename(dir_name)]
+    end,
+  }
+  for name, typ in vim.fs.dir(real_root, opts) do
+    local is_file = typ == "file"
+    if not is_file and typ == nil then
+      local lst = uv.fs_lstat(real_root .. "/" .. name)
+      is_file = lst ~= nil and lst.type == "file"
+    end
+    if is_file then
+      if platform.is_win then name = name:gsub("\\", "/") end
+      rels[#rels + 1] = name
+    end
+  end
+  local md, other = split_and_sort(rels)
+  -- Deliver asynchronously on the main loop to match the rg backend.
+  vim.schedule(function()
+    cb(md, other, false)
+  end)
+end
+
+local function rg_argv()
+  local cmd = { "rg", "--no-config", "--no-ignore", "--hidden", "--files", "--null" }
+  for _, dir in ipairs(EXCLUDED_DIRS) do
+    cmd[#cmd + 1] = "--glob"
+    -- Trailing slash skips the folder at any depth without hiding same-named files.
+    cmd[#cmd + 1] = "!" .. dir .. "/"
+  end
+  cmd[#cmd + 1] = "--"
+  return cmd
+end
+
+--- List regular files below `root` without following symlinks, split into sorted
+--- `.md` and non-`.md` relative paths. Calls `cb(md_rels, other_rels, partial)`
+--- on the main loop. Refuses `/`, `$HOME`, and non-directory roots.
+---@param root string
+---@param cb fun(md_rels: string[], other_rels: string[], partial: boolean)
+function M.list(root, cb)
+  local real_root = real_root_of(root)
+  local st = real_root and uv.fs_stat(real_root) or nil
+  if not real_root or not st or st.type ~= "directory" or is_excluded_root(real_root) then
+    vim.schedule(function()
+      cb({}, {}, false)
+    end)
+    return
+  end
+
+  if vim.fn.executable("rg") ~= 1 then
+    list_with_fs_dir(real_root, cb)
+    return
+  end
+
+  local ok = pcall(vim.system, rg_argv(), { cwd = real_root, text = false }, function(res)
+    -- rg exits 1 when no files match; any other non-zero exit indicates a partial listing.
+    local partial = res.code ~= 0 and res.code ~= 1
+    local md, other = split_and_sort(split_nul(res.stdout))
+    vim.schedule(function()
+      cb(md, other, partial)
+    end)
+  end)
+  if not ok then
+    list_with_fs_dir(real_root, cb)
+  end
+end
+
+local function read_obsidian_json(real_root, rel)
+  local path = inside_real(real_root, rel)
+  if not path then return nil end
+  local lines = text.read(path)
+  if not lines then return nil end
+  local ok, data = pcall(vim.json.decode, table.concat(lines, "\n"))
+  if not ok or type(data) ~= "table" or vim.islist(data) then return nil end
+  return data
+end
+
+local function safe_obsidian_rel(real_root, val, check_md)
+  if type(val) ~= "string" then return nil end
+  if platform.is_win then val = val:gsub("\\", "/") end
+  if is_abs(val) then return nil end
+  local clean = fsops.validate_name(val)
+  if not clean then return nil end
+  if not inside_real(real_root, clean) then return nil end
+  -- Obsidian template settings omit ".md", so verify that candidate target too.
+  if check_md and clean:sub(-3) ~= ".md" and not inside_real(real_root, clean .. ".md") then
+    return nil
+  end
+  return clean
+end
+
+local function safe_obsidian_format(val)
+  if type(val) ~= "string" or val == "" then return nil end
+  if val:find("[%z\1-\31\127]") then return nil end
+  return val
+end
+
+--- Read `.obsidian/daily-notes.json` and `.obsidian/templates.json` as plain data.
+--- Bad JSON, non-string values, and paths leaving the root are ignored.
+---@param root string
+---@return { daily: { folder?: string, format?: string, template?: string }, templates: { folder?: string } }
+function M.obsidian_settings(root)
+  local out = { daily = {}, templates = {} }
+  local real_root = real_root_of(root)
+  if not real_root then return out end
+
+  local daily = read_obsidian_json(real_root, ".obsidian/daily-notes.json")
+  if daily then
+    out.daily.folder = safe_obsidian_rel(real_root, daily.folder, false)
+    out.daily.format = safe_obsidian_format(daily.format)
+    out.daily.template = safe_obsidian_rel(real_root, daily.template, true)
+  end
+
+  local templates = read_obsidian_json(real_root, ".obsidian/templates.json")
+  if templates then
+    out.templates.folder = safe_obsidian_rel(real_root, templates.folder, false)
+  end
+
+  return out
 end
 
 --- Read notes configuration from `vim.g.rustim_notes` and `RUSTIM_NOTES_VAULT`.
