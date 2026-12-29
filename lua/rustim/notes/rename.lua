@@ -963,7 +963,9 @@ local function move_file(real_root, from_path, to_path)
     end
     return true, nil
   end
-  if lname ~= "EXDEV" then
+  -- Another device, or a filesystem without hard links (exFAT, many network
+  -- shares), needs a copy. `excl` still refuses to overwrite.
+  if lname == "EEXIST" then
     cleanup_dirs()
     return false, lerr or "failed to link destination file"
   end
@@ -971,7 +973,7 @@ local function move_file(real_root, from_path, to_path)
   local copied, cerr = uv.fs_copyfile(from_path, to_path, { excl = true })
   if not copied then
     cleanup_dirs()
-    return false, cerr or "failed to copy file across devices"
+    return false, cerr or "failed to copy file"
   end
   local unlinked, uerr = uv.fs_unlink(from_path)
   if not unlinked then
