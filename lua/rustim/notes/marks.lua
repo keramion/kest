@@ -122,7 +122,7 @@ local function heading_marks(out, row, line, l, limit)
 end
 
 local function task_marks(out, row, l, opts)
-  local _, _, _, virtual = drawer(out, row)
+  local _, conceal, _, virtual = drawer(out, row)
   local state = l.task
   local icon, written
   if state == " " then
@@ -133,7 +133,15 @@ local function task_marks(out, row, l, opts)
     icon, written = OTHER_ICON, "[" .. (state:match("^[!-~]$") or "?") .. "]"
   end
   local e = l.text_col + #state + 2
-  virtual(l.text_col, opts.nerd and icon or written, TASK, "overlay", e)
+  local label = opts.nerd and icon or written
+  -- An overlay covers only its own width, so it would leave the end of a box
+  -- with a wider or narrower state on screen.
+  if vim.fn.strdisplaywidth(state) == 1 then
+    virtual(l.text_col, label, TASK, "overlay", e)
+  else
+    conceal(l.text_col, e)
+    virtual(l.text_col, label, TASK, "inline")
+  end
   return e
 end
 
@@ -180,11 +188,6 @@ local function span_marks(out, row, span, opts)
   elseif HIGHLIGHTED[span.kind] then
     paint(span.inner_s, span.inner_e, HIGHLIGHTED[span.kind])
   elseif style then
-    -- Hiding a link without any text, such as `![](a.png)`, would leave no trace of it.
-    if span.inner_s == span.inner_e and style.group == LINK then
-      paint(span.s, span.e, LINK)
-      return
-    end
     if span.kind == "embed" then
       add(span.s, {
         virt_text = { { opts.nerd and EMBED_ICON or EMBED_TEXT, LINK } },
@@ -196,6 +199,69 @@ local function span_marks(out, row, span, opts)
       paint(span.inner_s, span.inner_e, style.group)
     end
     conceal(span.inner_e, span.e)
+  end
+end
+
+local function shows_something(line, span, hidden)
+  local at = line:find("[^ \t]", span.inner_s + 1)
+  while at and at <= span.inner_e do
+    if not hidden[at - 1] then
+      return true
+    end
+    at = line:find("[^ \t]", at + 1)
+  end
+  return false
+end
+
+-- Draws `spans` of one line. A construct whose delimiters and comments would hide
+-- all it shows, such as `![](a.png)` or `==%%x%%==`, would leave no trace, so it
+-- stays as written together with everything inside it.
+local function draw_spans(out, row, line, spans, opts)
+  -- Inner constructs are shorter, so they are decided before their wrappers.
+  local by_length = vim.list_slice(spans)
+  table.sort(by_length, function(a, b)
+    return a.e - a.s < b.e - b.s
+  end)
+  local hidden, written = {}, {}
+  local function set(s, e, value)
+    for col = s, e - 1 do
+      hidden[col] = value
+    end
+  end
+  for _, span in ipairs(by_length) do
+    if span.kind == "comment" then
+      set(span.s, span.e, true)
+    elseif CONCEALED[span.kind] then
+      if shows_something(line, span, hidden) then
+        set(span.s, span.inner_s, true)
+        set(span.inner_e, span.e, true)
+      else
+        set(span.s, span.e, nil)
+        written[#written + 1] = span
+      end
+    end
+  end
+
+  local function inside_written(span)
+    for _, outer in ipairs(written) do
+      if span ~= outer and span.s >= outer.s and span.e <= outer.e then
+        return true
+      end
+    end
+    return false
+  end
+  local _, _, paint = drawer(out, row)
+  for _, span in ipairs(spans) do
+    if not inside_written(span) then
+      if vim.tbl_contains(written, span) then
+        local group = CONCEALED[span.kind].group
+        if group == LINK then
+          paint(span.s, span.e, group)
+        end
+      else
+        span_marks(out, row, span, opts)
+      end
+    end
   end
 end
 
@@ -258,9 +324,7 @@ local function row_layout(row, line, l, profile, opts)
     cell.from = cell.s + lead
     cell.to = cell.from + #vim.trim(content:sub(lead + 1))
     cell.drawn = {}
-    for _, span in ipairs(spans[i]) do
-      span_marks(cell.drawn, row, span, opts)
-    end
+    draw_spans(cell.drawn, row, line, spans[i], opts)
     cell.width = shown_width(line, cell.from, cell.to, cell.drawn)
   end
   return cells
@@ -355,11 +419,10 @@ function M.compute(lines, L, first, last, profile, opts)
         table_marks(out, row, line, l, layout(row), widths[l.table.first], opts)
       else
         local first = block_marks(out, row, line, l, limit, opts)
-        for _, span in ipairs(inline.scan(line, profile)) do
-          if span.s >= first and span.s < limit then
-            span_marks(out, row, span, opts)
-          end
-        end
+        local spans = vim.tbl_filter(function(span)
+          return span.s >= first and span.s < limit
+        end, inline.scan(line, profile))
+        draw_spans(out, row, line, spans, opts)
       end
       local _, conceal = drawer(out, row)
       conceal(limit, #line)

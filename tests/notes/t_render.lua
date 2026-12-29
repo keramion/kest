@@ -292,3 +292,43 @@ T.test("highlight groups are defaults and survive a colorscheme change", functio
   end
   wipe(note)
 end)
+
+T.test("crossing the size cap keeps the user's options once rendering is off", function()
+  local lines = {}
+  for i = 1, 20000 do
+    lines[i] = "x"
+  end
+  for _, off in ipairs({ render.detach, render.toggle }) do
+    local note = buffer(lines)
+    vim.wo[0][0].conceallevel = 0
+    render.attach(note, obsidian)
+    off(note)
+    vim.wo[0][0].conceallevel = 3
+    api.nvim_buf_set_lines(note, 0, 0, false, { "y" })
+    vim.wait(100)
+    local got = vim.wo[0][0].conceallevel
+    wipe(note)
+    T.eq(got, 3)
+  end
+end)
+
+T.test("detach restores each window's own earlier conceallevel", function()
+  local go = vim.go.conceallevel
+  local note = buffer(BOLD)
+  local ok, err = pcall(function()
+    vim.go.conceallevel = 0
+    local first = api.nvim_get_current_win()
+    vim.wo[first][0].conceallevel = 0
+    render.attach(note, obsidian)
+    vim.go.conceallevel = 3
+    vim.cmd("tabnew")
+    local second = api.nvim_get_current_win()
+    api.nvim_set_current_buf(note)
+    render.detach(note)
+    T.eq({ vim.wo[first][0].conceallevel, vim.wo[second][0].conceallevel }, { 0, 3 })
+  end)
+  vim.cmd("tabonly")
+  vim.go.conceallevel = go
+  api.nvim_buf_delete(note, { force = true })
+  assert(ok, err)
+end)
