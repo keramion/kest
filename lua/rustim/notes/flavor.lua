@@ -1,7 +1,11 @@
--- Flavor profiles and GitHub-style heading anchors for rustim notes.
+-- Flavor profiles, root detection, and GitHub-style heading anchors for rustim notes.
+local platform = require("config.platform")
 local text = require("rustim.notes.text")
 
+local uv = vim.uv
 local M = {}
+
+local GFM_MARKERS = { ".git", ".jj", ".github" }
 
 local BYTE_SPACE = 32
 local BYTE_HYPHEN = 45
@@ -79,6 +83,77 @@ function M.slug(s)
   end
 
   return table.concat(out)
+end
+
+local function add_home(homes, candidate)
+  if candidate and candidate ~= "" then
+    local canon = platform.canon(uv.fs_realpath(candidate) or candidate)
+    if canon then homes[canon] = true end
+  end
+end
+
+local function home_roots()
+  local homes = {}
+  -- Check both env HOME and os_homedir so overridden environments and real homes are both rejected.
+  add_home(homes, vim.env.HOME)
+  add_home(homes, uv.os_homedir())
+  return homes
+end
+
+local function is_excluded_root(canon_dir, homes)
+  return not canon_dir or platform.is_fs_root(canon_dir) or homes[canon_dir] == true
+end
+
+local function start_dir(path)
+  if type(path) ~= "string" or path == "" then return nil end
+  local cur = vim.fs.normalize(path)
+  -- Walk up to the first existing ancestor so symlinks resolve even for unsaved files in new subfolders.
+  while cur and cur ~= "" do
+    local real = uv.fs_realpath(cur)
+    if real then
+      local st = uv.fs_stat(real)
+      if st and st.type == "directory" then
+        return platform.canon(real)
+      end
+      return platform.canon(vim.fs.dirname(real))
+    end
+    local parent = vim.fs.dirname(cur)
+    if not parent or parent == cur then break end
+    cur = parent
+  end
+  return nil
+end
+
+local function has_any_marker(dir, markers)
+  for _, marker in ipairs(markers) do
+    -- fs_stat accepts files as well as directories because git worktrees store .git as a file.
+    if uv.fs_stat(dir .. "/" .. marker) then
+      return true
+    end
+  end
+  return false
+end
+
+--- Walk up from `path`'s folder to detect the note flavor and canonical root.
+--- Returns ("obsidian", root) for .obsidian, ("gfm", root) for .git/.jj/.github,
+--- preferring .obsidian when both exist in the same folder, or ("gfm", nil).
+---@param path string|nil
+---@return string, string|nil
+function M.detect(path)
+  local cur = start_dir(path)
+  local homes = home_roots()
+  while cur and not is_excluded_root(cur, homes) do
+    if uv.fs_stat(cur .. "/.obsidian") then
+      return "obsidian", cur
+    end
+    if has_any_marker(cur, GFM_MARKERS) then
+      return "gfm", cur
+    end
+    local parent = platform.canon(vim.fs.dirname(cur))
+    if not parent or parent == cur then break end
+    cur = parent
+  end
+  return "gfm", nil
 end
 
 return M
