@@ -1293,4 +1293,208 @@ function M.apply(ix, plan)
   return { done = done, failed = failed }
 end
 
+local LINK_KINDS = { wiki = true, embed = true, link = true, image = true }
+
+local function notify(msg, level)
+  vim.notify("notes: " .. msg, level or vim.log.levels.WARN)
+end
+
+local function link_under_cursor(line, block_line, col, profile)
+  if not block_line or block_line.ctx ~= "text" then
+    return nil
+  end
+  local best
+  for _, span in ipairs(inline.scan(line, profile)) do
+    if block_line.hidden_from and span.s >= block_line.hidden_from then
+      break
+    end
+    -- Prefer the narrowest span so nested image links inside markdown links resolve independently.
+    if LINK_KINDS[span.kind] and col >= span.s and col < span.e then
+      if not best or (span.e - span.s) < (best.e - best.s) then
+        best = span
+      end
+    end
+  end
+  return best
+end
+
+local function heading_text_at(doc, row)
+  for _, h in ipairs(doc.headings) do
+    if h.line == row then
+      return h.text
+    end
+  end
+  return nil
+end
+
+local function cursor_target(ix, rel, buf, profile)
+  local win = (buf == vim.api.nvim_get_current_buf())
+    and vim.api.nvim_get_current_win()
+    or vim.fn.bufwinid(buf)
+  local cursor = (win ~= -1 and vim.api.nvim_win_is_valid(win))
+    and vim.api.nvim_win_get_cursor(win)
+    or { 1, 0 }
+  local row = cursor[1] - 1
+  local col = cursor[2]
+
+  -- Strip one trailing CR per line so CRLF buffers parse identically to files read via text.lines.
+  local raw = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+  local src = {}
+  for i, line in ipairs(raw) do
+    src[i] = line:byte(-1) == 13 and line:sub(1, -2) or line
+  end
+
+  local block_line = parse.lines(src, profile)[row + 1]
+  local line = src[row + 1]
+  local span = line and link_under_cursor(line, block_line, col, profile) or nil
+  if span then
+    local hit = resolve.link(ix, rel, span)
+    if not hit or not ix.docs[hit.rel] then
+      return nil, "link target is not an indexed note"
+    end
+    return { kind = "note", from = hit.rel }, nil
+  end
+
+  if block_line and block_line.ctx == "text" and block_line.kind == "heading" then
+    local htext = heading_text_at(ix.docs[rel], row)
+    if not htext then
+      return nil, "heading is out of sync with index; refresh and retry"
+    end
+    return { kind = "heading", rel = rel, line = row, old = htext }, nil
+  end
+
+  return { kind = "note", from = rel }, nil
+end
+
+local function open_preview(lines)
+  local sbuf = vim.api.nvim_create_buf(false, true)
+  vim.bo[sbuf].buftype = "nofile"
+  vim.bo[sbuf].bufhidden = "wipe"
+  vim.bo[sbuf].swapfile = false
+  vim.bo[sbuf].buflisted = false
+  vim.bo[sbuf].modifiable = true
+  local display = lines[1] and lines or { "(no changes)" }
+  vim.api.nvim_buf_set_lines(sbuf, 0, -1, false, display)
+  -- Lock after writing so the preview scratch buffer cannot be edited accidentally.
+  vim.bo[sbuf].modifiable = false
+  local height = math.max(3, math.min(#display, 12))
+  local swin = vim.api.nvim_open_win(sbuf, false, { split = "below", height = height })
+  pcall(vim.cmd, "redraw")
+  return swin, sbuf
+end
+
+local function close_preview(swin, sbuf)
+  if swin and vim.api.nvim_win_is_valid(swin) then
+    pcall(vim.api.nvim_win_close, swin, true)
+  end
+  if sbuf and vim.api.nvim_buf_is_valid(sbuf) then
+    pcall(vim.api.nvim_buf_delete, sbuf, { force = true })
+  end
+end
+
+--- Interactive rename for the link target, heading line, or note under the cursor.
+--- Shows the plan in a read-only scratch buffer (never the quickfix list) and asks
+--- for confirmation before applying changes on disk.
+---@param ctx table
+function M.ui(ctx)
+  if type(ctx) ~= "table" or not ctx.ix or not ctx.ix.ready then
+    notify("index is not ready")
+    return
+  end
+  local ix = ctx.ix
+  local rel = ctx.rel
+  if type(rel) ~= "string" or rel == "" or not ix.docs[rel] then
+    notify("current buffer is not an indexed note")
+    return
+  end
+  local buf = ctx.buf or vim.api.nvim_get_current_buf()
+  if not vim.api.nvim_buf_is_valid(buf) then
+    notify("invalid buffer")
+    return
+  end
+
+  local profile = ctx.profile or flavor.get(ix.flavor)
+  local target, terr = cursor_target(ix, rel, buf, profile)
+  if not target then
+    notify(terr)
+    return
+  end
+
+  local name_opts
+  if target.kind == "note" then
+    name_opts = {
+      prompt = string.format("Rename note '%s' to: ", target.from),
+      default = target.from,
+    }
+  else
+    name_opts = {
+      prompt = string.format("Rename heading '%s' to: ", target.old),
+      default = target.old,
+    }
+  end
+
+  vim.ui.input(name_opts, function(input)
+    if input == nil then
+      return
+    end
+    local req
+    if target.kind == "note" then
+      local clean, cerr = fsops.validate_name(input)
+      if not clean then
+        notify(cerr)
+        return
+      end
+      req = { kind = "note", from = target.from, to = is_md(clean) and clean or (clean .. ".md") }
+    else
+      req = { kind = "heading", rel = target.rel, line = target.line, new = input }
+    end
+
+    local plan, perr = M.plan(ix, req)
+    if not plan then
+      notify(perr or "cannot plan rename")
+      return
+    end
+
+    local swin, sbuf = open_preview(M.describe(plan))
+    local skipped = (type(plan.skipped) == "number" and plan.skipped > 0) and plan.skipped or 0
+    local confirm_prompt = string.format(
+      "Apply rename? This cannot be undone with u (%d file%s skipped). [y/N] ",
+      skipped,
+      skipped == 1 and "" or "s"
+    )
+
+    vim.ui.input({ prompt = confirm_prompt }, function(answer)
+      close_preview(swin, sbuf)
+      if not fsops.is_yes(answer) then
+        notify("rename cancelled", vim.log.levels.INFO)
+        return
+      end
+
+      local res = M.apply(ix, plan)
+      if #res.failed > 0 then
+        local parts = {}
+        for _, item in ipairs(res.failed) do
+          parts[#parts + 1] = (item[1] ~= "" and (item[1] .. ": ") or "") .. item[2]
+        end
+        notify(
+          string.format(
+            "rename failed for %d file%s (%d updated): %s",
+            #res.failed,
+            #res.failed == 1 and "" or "s",
+            #res.done,
+            table.concat(parts, "; ")
+          ),
+          vim.log.levels.ERROR
+        )
+        return
+      end
+
+      notify(
+        string.format("renamed (%d file%s updated)", #res.done, #res.done == 1 and "" or "s"),
+        vim.log.levels.INFO
+      )
+    end)
+  end)
+end
+
 return M

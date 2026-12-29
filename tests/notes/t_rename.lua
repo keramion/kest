@@ -1187,3 +1187,282 @@ T.test("apply executes heading rename plans and updates index", function()
   T.eq(ix.docs["a.md"].headings[1].text, "New Heading")
   T.eq(ix.docs["b.md"].links[1].anchor, "New Heading")
 end)
+
+local function make_ctx(ix, root, rel, buf)
+  local flavor = require("rustim.notes.flavor")
+  return {
+    buf = buf,
+    path = root .. "/" .. rel,
+    root = root,
+    flavor = ix.flavor,
+    profile = flavor.get(ix.flavor),
+    ix = ix,
+    rel = rel,
+  }
+end
+
+local function with_ui_input(handler, fn)
+  local orig_input = vim.ui.input
+  local orig_notify = vim.notify
+  local notices = {}
+  vim.ui.input = handler
+  vim.notify = function(msg, level)
+    notices[#notices + 1] = { msg = msg, level = level }
+  end
+  local ok, err = pcall(fn, notices)
+  vim.ui.input = orig_input
+  vim.notify = orig_notify
+  assert(ok, err)
+end
+
+local function find_scratch_win()
+  for _, win in ipairs(vim.api.nvim_list_wins()) do
+    local buf = vim.api.nvim_win_get_buf(win)
+    if vim.bo[buf].buftype == "nofile" then
+      return win, buf
+    end
+  end
+  return nil, nil
+end
+
+T.test("ui declines note rename without changing disk, buffer, or quickfix list", function()
+  local files = {
+    ["old.md"] = "# Old\n\nBody text.\n",
+    ["ref.md"] = "See [[old]].\n",
+  }
+  local ix, root = build_ix(files, "obsidian")
+  ix.skipped = 2
+  vim.fn.setqflist({}, "r")
+  vim.cmd("edit " .. vim.fn.fnameescape(root .. "/old.md"))
+  local buf = vim.api.nvim_get_current_buf()
+  local win = vim.api.nvim_get_current_win()
+  vim.api.nvim_win_set_cursor(win, { 3, 0 })
+  local ctx = make_ctx(ix, root, "old.md", buf)
+
+  local prompts = {}
+  local saw_scratch = false
+  local scratch_lines, scratch_modifiable, scratch_buftype
+
+  with_ui_input(function(opts, on_confirm)
+    prompts[#prompts + 1] = opts
+    if #prompts == 1 then
+      on_confirm("new.md")
+    else
+      local swin, sbuf = find_scratch_win()
+      if swin then
+        saw_scratch = true
+        scratch_buftype = vim.bo[sbuf].buftype
+        scratch_modifiable = vim.bo[sbuf].modifiable
+        scratch_lines = vim.api.nvim_buf_get_lines(sbuf, 0, -1, false)
+      end
+      T.eq(vim.fn.getqflist(), {}, "ui must never populate the quickfix list")
+      on_confirm("n")
+    end
+  end, function()
+    rename.ui(ctx)
+  end)
+
+  T.eq(#prompts, 2)
+  T.eq(saw_scratch, true, "expected scratch buffer window during confirm")
+  T.eq(scratch_buftype, "nofile")
+  T.eq(scratch_modifiable, false)
+  T.eq(scratch_lines, {
+    "move old.md -> new.md",
+    "edit ref.md (1 change)",
+    "warning: 2 files skipped during indexing (not updated)",
+  })
+  T.eq(find_scratch_win(), nil, "scratch window should close after declining")
+  assert(prompts[2].prompt:find("y/N", 1, true), "confirm prompt must show y/N")
+  assert(prompts[2].prompt:find("cannot be undone with u", 1, true), "confirm prompt must warn about undo")
+  assert(prompts[2].prompt:find("2 files skipped", 1, true), "confirm prompt must show skipped count")
+
+  assert(vim.uv.fs_lstat(root .. "/old.md") ~= nil)
+  T.eq(vim.uv.fs_lstat(root .. "/new.md"), nil)
+  T.eq(read_file(root .. "/ref.md"), "See [[old]].\n")
+  T.eq(vim.api.nvim_buf_get_name(buf), root .. "/old.md")
+  T.eq(vim.fn.getqflist(), {})
+
+  -- Cancelling (nil) at either prompt also changes nothing.
+  local cancel_calls = 0
+  with_ui_input(function(_, on_confirm)
+    cancel_calls = cancel_calls + 1
+    on_confirm(nil)
+  end, function()
+    rename.ui(ctx)
+  end)
+  T.eq(cancel_calls, 1)
+  assert(vim.uv.fs_lstat(root .. "/old.md") ~= nil)
+  T.eq(vim.uv.fs_lstat(root .. "/new.md"), nil)
+
+  local esc_confirm_calls = 0
+  with_ui_input(function(_, on_confirm)
+    esc_confirm_calls = esc_confirm_calls + 1
+    on_confirm(esc_confirm_calls == 1 and "new.md" or nil)
+  end, function()
+    rename.ui(ctx)
+  end)
+  T.eq(esc_confirm_calls, 2)
+  T.eq(find_scratch_win(), nil)
+  assert(vim.uv.fs_lstat(root .. "/old.md") ~= nil)
+  T.eq(vim.uv.fs_lstat(root .. "/new.md"), nil)
+
+  vim.cmd("enew!")
+  vim.api.nvim_buf_delete(buf, { force = true })
+end)
+
+T.test("ui targets link under cursor, heading line, and current note", function()
+  local files = {
+    ["main.md"] = table.concat({
+      "## Intro",
+      "See [[other|Alias]] here.",
+      "Plain text.",
+      "",
+    }, "\n"),
+    ["other.md"] = "# Other\n",
+    ["ref.md"] = "[[main#Intro]]\n",
+  }
+  local ix, root = build_ix(files, "obsidian")
+  vim.cmd("edit " .. vim.fn.fnameescape(root .. "/main.md"))
+  local buf = vim.api.nvim_get_current_buf()
+  local win = vim.api.nvim_get_current_win()
+  local ctx = make_ctx(ix, root, "main.md", buf)
+
+  -- Cursor on link -> renames that note.
+  vim.api.nvim_win_set_cursor(win, { 2, 7 })
+  local link_prompts = {}
+  with_ui_input(function(opts, on_confirm)
+    link_prompts[#link_prompts + 1] = opts
+    on_confirm(#link_prompts == 1 and "renamed" or "y")
+  end, function()
+    rename.ui(ctx)
+  end)
+  T.eq(link_prompts[1].default, "other.md")
+  T.eq(vim.uv.fs_lstat(root .. "/other.md"), nil)
+  assert(vim.uv.fs_lstat(root .. "/renamed.md") ~= nil)
+  T.eq(read_file(root .. "/main.md"), "## Intro\nSee [[renamed|Alias]] here.\nPlain text.\n")
+
+  -- Cursor on heading line -> renames heading.
+  vim.api.nvim_win_set_cursor(win, { 1, 3 })
+  local heading_prompts = {}
+  with_ui_input(function(opts, on_confirm)
+    heading_prompts[#heading_prompts + 1] = opts
+    on_confirm(#heading_prompts == 1 and "Overview" or "y")
+  end, function()
+    rename.ui(ctx)
+  end)
+  T.eq(heading_prompts[1].default, "Intro")
+  T.eq(read_file(root .. "/main.md"), "## Overview\nSee [[renamed|Alias]] here.\nPlain text.\n")
+  T.eq(read_file(root .. "/ref.md"), "[[main#Overview]]\n")
+
+  -- Cursor on plain text -> renames current note.
+  vim.api.nvim_win_set_cursor(win, { 3, 2 })
+  local note_prompts = {}
+  with_ui_input(function(opts, on_confirm)
+    note_prompts[#note_prompts + 1] = opts
+    on_confirm(#note_prompts == 1 and "moved.md" or "y")
+  end, function()
+    rename.ui(ctx)
+  end)
+  T.eq(note_prompts[1].default, "main.md")
+  T.eq(vim.uv.fs_lstat(root .. "/main.md"), nil)
+  assert(vim.uv.fs_lstat(root .. "/moved.md") ~= nil)
+  T.eq(read_file(root .. "/ref.md"), "[[moved#Overview]]\n")
+  T.eq(vim.api.nvim_buf_get_name(buf), root .. "/moved.md")
+
+  vim.cmd("enew!")
+  vim.api.nvim_buf_delete(buf, { force = true })
+end)
+
+T.test("ui prefers link inside heading line and innermost nested markdown link", function()
+  local files = {
+    ["main.md"] = table.concat({
+      "## See [[other]]",
+      "[![alt](img.md)](dest.md)",
+      "",
+    }, "\n"),
+    ["other.md"] = "# Other\n",
+    ["img.md"] = "# Img\n",
+    ["dest.md"] = "# Dest\n",
+  }
+  local ix, root = build_ix(files, "obsidian")
+  vim.cmd("edit " .. vim.fn.fnameescape(root .. "/main.md"))
+  local buf = vim.api.nvim_get_current_buf()
+  local win = vim.api.nvim_get_current_win()
+  local ctx = make_ctx(ix, root, "main.md", buf)
+
+  local function first_default(row1, col0)
+    vim.api.nvim_win_set_cursor(win, { row1, col0 })
+    local seen
+    with_ui_input(function(opts, on_confirm)
+      seen = opts.default
+      on_confirm(nil)
+    end, function()
+      rename.ui(ctx)
+    end)
+    return seen
+  end
+
+  T.eq(first_default(1, 9), "other.md")
+  T.eq(first_default(1, 3), "See other")
+  T.eq(first_default(2, 9), "img.md")
+  T.eq(first_default(2, 18), "dest.md")
+
+  vim.cmd("enew!")
+  vim.api.nvim_buf_delete(buf, { force = true })
+end)
+
+T.test("ui reports singular and zero skipped counts and refuses invalid contexts or broken links", function()
+  local files = {
+    ["a.md"] = "[[missing]]\nPlain\n",
+  }
+  local ix, root = build_ix(files, "obsidian")
+  vim.cmd("edit " .. vim.fn.fnameescape(root .. "/a.md"))
+  local buf = vim.api.nvim_get_current_buf()
+  local win = vim.api.nvim_get_current_win()
+  local ctx = make_ctx(ix, root, "a.md", buf)
+
+  -- Invalid context / non-ready index.
+  local calls = 0
+  with_ui_input(function()
+    calls = calls + 1
+  end, function(notices)
+    rename.ui(nil)
+    ix.ready = false
+    rename.ui(ctx)
+    ix.ready = true
+    assert(#notices >= 2)
+  end)
+  T.eq(calls, 0)
+
+  -- Broken link under cursor does not fall through to renaming current note.
+  vim.api.nvim_win_set_cursor(win, { 1, 3 })
+  with_ui_input(function()
+    calls = calls + 1
+  end, function(notices)
+    rename.ui(ctx)
+    assert(#notices >= 1)
+  end)
+  T.eq(calls, 0)
+
+  -- Zero and singular skipped counts.
+  vim.api.nvim_win_set_cursor(win, { 2, 0 })
+  for _, case in ipairs({ { 0, "0 files skipped" }, { 1, "1 file skipped" } }) do
+    ix.skipped = case[1]
+    local confirm_prompt
+    with_ui_input(function(opts, on_confirm)
+      if not confirm_prompt and opts.prompt:find("Apply rename", 1, true) then
+        confirm_prompt = opts.prompt
+        on_confirm("n")
+      else
+        on_confirm("b.md")
+      end
+    end, function()
+      rename.ui(ctx)
+    end)
+    assert(confirm_prompt and confirm_prompt:find(case[2], 1, true),
+      "expected '" .. case[2] .. "' in: " .. tostring(confirm_prompt))
+  end
+
+  vim.cmd("enew!")
+  vim.api.nvim_buf_delete(buf, { force = true })
+end)
