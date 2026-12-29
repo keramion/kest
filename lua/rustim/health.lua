@@ -72,6 +72,16 @@ function M.check()
   end
   check_bin("rg", false)
   check_bin("tree-sitter", false)
+
+  h.start("rustim notes")
+  local notes = require("rustim.notes.vault").configured()
+  if not notes.enabled then
+    h.info("Turned off (vim.g.rustim_notes = false)")
+  elseif notes.vault then
+    h.ok("Vault: " .. notes.vault)
+  else
+    h.info("No vault configured: each note's own folder tree is used")
+  end
 end
 
 return M
