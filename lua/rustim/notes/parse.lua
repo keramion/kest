@@ -456,6 +456,295 @@ local function unique_slug(used, base)
   return slug
 end
 
+-- Frontmatter is read as a small YAML subset. Columns below are 1-based and
+-- inclusive until a tag is recorded.
+
+-- A backward scan, because a pattern anchored at the end retries every blank of
+-- a long run and takes quadratic time.
+local function last_content(line, to)
+  while to > 0 and line:find("^[ \t]", to) do
+    to = to - 1
+  end
+  return to
+end
+
+local function is_blank_or_comment(line, from)
+  local at = line:find("[^ \t]", from)
+  return not at or line:find("^#[ \t]", at) ~= nil or line:find("^#$", at) ~= nil
+end
+
+local function closing_quote(line, open)
+  local quote = line:sub(open, open)
+  local i = open + 1
+  while i <= #line do
+    local c = line:sub(i, i)
+    if c == "\\" and quote == '"' then
+      i = i + 2
+    elseif c ~= quote then
+      i = i + 1
+    elseif quote == "'" and line:sub(i + 1, i + 1) == "'" then
+      i = i + 2
+    else
+      return i
+    end
+  end
+end
+
+local function quoted_value(line, open, close)
+  local inner = line:sub(open + 1, close - 1)
+  if line:sub(open, open) == "'" then
+    return (inner:gsub("''", "'"))
+  end
+  return (inner:gsub('\\([\\"])', "%1"))
+end
+
+-- `key: value` inside a list makes the item a map, not a string.
+local function is_map(value)
+  return value:find(":[ \t]") ~= nil or value:sub(-1) == ":"
+end
+
+-- The scalar from column `from` to the end of the line, or nil if it is not one.
+local function scalar(line, from)
+  local first = line:sub(from, from)
+  if first == '"' or first == "'" then
+    local close = closing_quote(line, from)
+    if not close or not is_blank_or_comment(line, close + 1) then
+      return nil
+    end
+    return { value = quoted_value(line, from, close), from = from + 1, to = close - 1, quoted = true }
+  end
+  if line:find("^[%[{|>&*]", from) then
+    return nil
+  end
+  -- Stricter than YAML: `#` must be followed by a blank to start a comment, so
+  -- that `tags: #a` and `Issue #12` keep their text.
+  local comment = line:find("[ \t]#[ \t]", from) or line:find("[ \t]#$", from)
+  local to = last_content(line, comment and comment - 1 or #line)
+  return { value = line:sub(from, to), from = from, to = to }
+end
+
+local function flow_list(line, open)
+  local items = {}
+  local i = open + 1
+  while true do
+    i = line:find("[^ \t]", i)
+    if not i then
+      return nil
+    end
+    local c = line:sub(i, i)
+    if c == "]" then
+      break
+    end
+
+    local item, stop
+    if c == '"' or c == "'" then
+      local close = closing_quote(line, i)
+      if not close then
+        return nil
+      end
+      item = { value = quoted_value(line, i, close), from = i + 1, to = close - 1, quoted = true }
+      stop = line:find("[^ \t]", close + 1)
+    else
+      stop = line:find("[,%[%]{}]", i)
+      if not stop or stop == i then
+        return nil
+      end
+      local to = last_content(line, stop - 1)
+      item = { value = line:sub(i, to), from = i, to = to }
+      if is_map(item.value) then
+        return nil
+      end
+    end
+    items[#items + 1] = item
+
+    local separator = stop and line:sub(stop, stop)
+    if separator == "]" then
+      i = stop
+      break
+    elseif separator ~= "," then
+      return nil
+    end
+    i = stop + 1
+  end
+  return is_blank_or_comment(line, i + 1) and items or nil
+end
+
+-- The items of the block list on the rows `rows`, and whether every row was a
+-- plain item. Anything nested is left out and clears the flag.
+local function block_list(src, rows)
+  local items, plain = {}, true
+  local indent, item
+  for _, row in ipairs(rows) do
+    local line = src[row]
+    local col = line:find("[^ \t]")
+    local is_item = line:find("^%-[ \t]", col) or line:find("^%-$", col)
+    indent = indent or col
+    if is_item and col == indent then
+      local from = line:find("[^ \t]", col + 1)
+      item = nil
+      if from and not is_blank_or_comment(line, from) then
+        item = scalar(line, from)
+        if item and not item.quoted and (is_map(item.value) or line:find("^%-[ \t]", from)) then
+          item = nil
+        end
+        if item then
+          item.row = row
+          items[#items + 1] = item
+        else
+          plain = false
+        end
+      end
+    else
+      -- A deeper line belongs to the item above, which then is no plain string.
+      plain = false
+      if item and col > indent then
+        items[#items] = nil
+        item = nil
+      end
+    end
+  end
+  return items, plain
+end
+
+-- What could not be read, as written: the text behind the colon and the lines
+-- that belong to the key.
+local function raw_value(src, row, from, stop)
+  local parts = {}
+  if from then
+    parts[1] = src[row]:sub(from, last_content(src[row], #src[row]))
+  end
+  while stop > row and not src[stop]:find("[^ \t]") do
+    stop = stop - 1
+  end
+  for i = row + 1, stop do
+    parts[#parts + 1] = src[i]
+  end
+  return table.concat(parts, "\n")
+end
+
+-- The value of the key on `row`, whose lines end at `stop`. Returns the items of
+-- a list or a single scalar as `items`, and `value` for `props`.
+local function property(src, row, colon, stop)
+  local line = src[row]
+  local from = line:find("[^ \t]", colon + 1)
+  if from and is_blank_or_comment(line, from) then
+    from = nil
+  end
+
+  local rows = {}
+  for i = row + 1, stop do
+    local col = src[i]:find("[^ \t]")
+    if col and src[i]:sub(col, col) ~= "#" then
+      rows[#rows + 1] = i
+    end
+  end
+
+  local items, value
+  if rows[1] then
+    if not from and src[rows[1]]:find("^[ \t]*%-") then
+      local plain
+      items, plain = block_list(src, rows)
+      if plain then
+        value = vim.tbl_map(function(item)
+          return item.value
+        end, items)
+      end
+    end
+  elseif not from then
+    items, value = {}, ""
+  elseif line:sub(from, from) == "[" then
+    items = flow_list(line, from)
+    value = items and vim.tbl_map(function(item)
+      return item.value
+    end, items)
+  else
+    local item = scalar(line, from)
+    if item then
+      items, value = { item }, item.value
+    end
+  end
+
+  items = items or {}
+  -- Only block items sit on a row of their own.
+  for _, item in ipairs(items) do
+    item.row = item.row or row
+  end
+  return items, value or raw_value(src, row, from, stop)
+end
+
+local LIST_KEYS = { tags = "tags", tag = "tags", aliases = "aliases", alias = "aliases" }
+
+local function is_null(item)
+  return not item.quoted and (item.value == "~" or item.value == "null")
+end
+
+-- Tags hold no commas, so `a, b` is two tags however it was written. The ranges
+-- come from the line itself and include a written `#`.
+local function add_tags(doc, line, row, item)
+  local list = doc.props.tags
+  for at, piece in line:sub(item.from, item.to):gmatch("()([^,]+)") do
+    local lead = piece:find("[^ \t]")
+    if lead then
+      local written = piece:sub(lead, last_content(piece, #piece))
+      local name = written:gsub("^#+", "")
+      if name ~= "" then
+        local col = item.from + at + lead - 3
+        list[#list + 1] = name
+        doc.tags[#doc.tags + 1] = { name = name, line = row - 1, col = col, end_col = col + #written }
+      end
+    end
+  end
+end
+
+local function read_frontmatter(src, stop, doc)
+  local row = 2
+  while row < stop do
+    local line = src[row]
+    local colon
+    -- Indented lines, comments and list items are no keys.
+    if line:find("^[^ \t#%-]") then
+      local first = line:sub(1, 1)
+      local close = (first == '"' or first == "'") and closing_quote(line, 1)
+      colon = line:find(":[ \t]", close or 1) or line:find(":$", close or 1)
+    end
+
+    local last = row
+    if colon and colon > 1 then
+      while last + 1 < stop do
+        local following = src[last + 1]
+        if not (following == "" or following:find("^[ \t#]") or following:find("^%-[ \t]") or following == "-") then
+          break
+        end
+        last = last + 1
+      end
+
+      local key = line:sub(1, last_content(line, colon - 1))
+      local quote = key:sub(1, 1)
+      if (quote == '"' or quote == "'") and closing_quote(key, 1) == #key then
+        key = quoted_value(key, 1, #key)
+      end
+
+      local items, value = property(src, row, colon, last)
+      local list_key = LIST_KEYS[key]
+      if not list_key then
+        doc.props[key] = value
+      else
+        doc.props[list_key] = doc.props[list_key] or {}
+        for _, item in ipairs(items) do
+          if not is_null(item) then
+            if list_key == "tags" then
+              add_tags(doc, src[item.row], item.row, item)
+            elseif item.value ~= "" then
+              table.insert(doc.props.aliases, item.value)
+            end
+          end
+        end
+      end
+    end
+    row = last + 1
+  end
+end
+
 --- Everything a note declares: what the index keeps of it.
 ---@param src string[]
 ---@param profile table
@@ -463,6 +752,11 @@ end
 function M.document(src, profile)
   local doc = { props = {}, headings = {}, links = {}, tags = {}, blocks = {}, tasks = {} }
   local slugs = {}
+
+  local front_end = frontmatter_end(src)
+  if front_end then
+    read_frontmatter(src, front_end, doc)
+  end
 
   for i, l in ipairs(M.lines(src, profile)) do
     if l.ctx == "text" then
