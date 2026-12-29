@@ -169,55 +169,139 @@ function Index:reload(rel)
   self.stats[rel] = { mtime = st.mtime, size = st.size }
 end
 
---- Index every file of the vault without blocking the editor, then call `cb(ix)`.
---- A build that is still running is cancelled first.
----@param cb fun(ix: table)
-function Index:build(cb)
-  self:close()
-  -- A pending listing or an already queued callback cannot be withdrawn, so each
-  -- of them checks that its build is still the current one.
-  local job = {}
-  self.job = job
+-- Files beyond the cap are only counted, so each listing replaces the last count
+-- instead of adding to it.
+local function set_overflow(ix, count)
+  ix.skipped = ix.skipped - ix.overflow + count
+  ix.overflow = count
+end
 
-  vault.list(self.root, function(md, other)
-    if self.job ~= job then
+-- Splits a listing at the cap. Notes come first, so the cap drops attachments
+-- before it drops notes.
+local function capped(md, other)
+  local rels = vim.list_extend(md, other)
+  return vim.list_slice(rels, 1, M.MAX_FILES), vim.list_slice(rels, M.MAX_FILES + 1)
+end
+
+-- One broken file must not end the chain of slices, or no callback would fire.
+local function index_file(ix, rel)
+  if not pcall(ix.reload, ix, rel) then
+    skip(ix, rel)
+  end
+end
+
+-- Lists the vault, asks `plan` which files to work on and passes them to `visit`
+-- in slices. A job that is still running is cancelled first.
+local function run(ix, callbacks, plan, visit)
+  ix:close()
+  -- A pending listing or an already queued callback cannot be withdrawn, so each
+  -- of them checks that its job is still the current one.
+  local job = { callbacks = callbacks }
+  ix.job = job
+
+  vault.list(ix.root, function(md, other, partial)
+    if ix.job ~= job then
       return
     end
-    -- Notes come first, so the cap drops attachments before it drops notes.
-    local rels = vim.list_extend(md, other)
-    local last = math.min(#rels, M.MAX_FILES)
-    self.skipped = self.skipped + #rels - last
+    local rels = plan(md, other, partial)
     local i = 1
     job.timer = assert(uv.new_timer())
 
     local step
     step = vim.schedule_wrap(function()
-      if self.job ~= job then
+      if ix.job ~= job then
         return
       end
       local deadline = uv.hrtime() + SLICE_NS
-      while i <= last and uv.hrtime() < deadline do
-        -- Unsaved buffer text wins over the disk. One broken file must not end
-        -- the chain, or `cb` would never fire.
-        if not (self.dirty[rels[i]] or pcall(self.reload, self, rels[i])) then
-          skip(self, rels[i])
-        end
+      while i <= #rels and uv.hrtime() < deadline do
+        visit(rels[i])
         i = i + 1
       end
-      if i <= last then
+      if i <= #rels then
         -- One-shot and re-armed, so slow slices cannot pile up in the queue.
         job.timer:start(1, 0, step)
       else
-        self:close()
-        self.ready = true
-        cb(self)
+        ix:close()
+        ix.ready = true
+        for _, cb in ipairs(job.callbacks) do
+          cb(ix)
+        end
       end
     end)
     job.timer:start(1, 0, step)
   end)
 end
 
---- Stop a running build; its callback never fires.
+--- Index every file of the vault without blocking the editor, then call `cb(ix)`.
+--- A build or refresh that is still running is cancelled first.
+---@param cb fun(ix: table)
+function Index:build(cb)
+  run(self, { cb }, function(md, other)
+    local rels, over = capped(md, other)
+    set_overflow(self, #over)
+    return rels
+  end, function(rel)
+    -- Unsaved buffer text wins over the disk.
+    if not self.dirty[rel] then
+      index_file(self, rel)
+    end
+  end)
+end
+
+local function unchanged(ix, rel)
+  local old = ix.stats[rel]
+  if not old then
+    return false
+  end
+  local st = uv.fs_lstat(ix.root .. "/" .. rel)
+  return st ~= nil
+    and st.type == "file"
+    and st.size == old.size
+    and st.mtime.sec == old.mtime.sec
+    and st.mtime.nsec == old.mtime.nsec
+end
+
+--- List the vault again and bring the index up to date without re-reading
+--- unchanged files or touching unsaved text, then call `cb(ix)`. A build or
+--- refresh that is still running is taken over, and its callback fires too.
+---@param cb fun(ix: table)
+function Index:refresh(cb)
+  local callbacks = vim.list_extend({}, self.job and self.job.callbacks or {})
+  callbacks[#callbacks + 1] = cb
+  -- Only what was known before the listing started can be called gone: a file
+  -- saved while it runs may be missing from it.
+  local known = vim.tbl_extend("force", {}, self.docs, self.other, self.oversized)
+  local gone = {}
+
+  run(self, callbacks, function(md, other, partial)
+    local rels, over = capped(md, other)
+    if partial then
+      -- What was not listed may still exist, so nothing is forgotten.
+      set_overflow(self, math.max(self.overflow, #over))
+    else
+      set_overflow(self, #over)
+      for _, rel in ipairs(rels) do
+        known[rel] = nil
+      end
+      for rel in pairs(known) do
+        gone[rel] = true
+        rels[#rels + 1] = rel
+      end
+    end
+    return rels
+  end, function(rel)
+    if self.dirty[rel] then
+      return
+    end
+    if gone[rel] then
+      self:remove(rel)
+    elseif not unchanged(self, rel) then
+      index_file(self, rel)
+    end
+  end)
+end
+
+--- Stop a running build or refresh; its callbacks never fire.
 function Index:close()
   local job = self.job
   self.job = nil
@@ -242,6 +326,7 @@ function M.new(root, flavor_name)
     dirty = {},
     oversized = {},
     skipped = 0,
+    overflow = 0,
     ready = false,
   }, Index)
 end

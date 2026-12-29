@@ -289,3 +289,193 @@ T.test("build keeps unsaved buffer text", function()
   T.eq(done, true)
   T.eq(ix.docs["a.md"].headings[1].text, "unsaved")
 end)
+
+local function refresh(ix)
+  local calls = 0
+  ix:refresh(function(got)
+    assert(got == ix, "callback argument")
+    calls = calls + 1
+  end)
+  T.eq(calls, 0, "callback must be asynchronous")
+  T.eq(vim.wait(20000, function() return calls > 0 end), true, "refresh finished")
+  vim.wait(50)
+  T.eq(calls, 1)
+end
+
+-- Records which files are reloaded from now on.
+local function spy_reload(ix)
+  local seen, reload = {}, ix.reload
+  ix.reload = function(self, rel)
+    seen[#seen + 1] = rel
+    return reload(self, rel)
+  end
+  return seen
+end
+
+local function built(files)
+  local root = T.vault(files)
+  local ix = index.new(root, "obsidian")
+  build(ix)
+  return ix, root
+end
+
+local function note_names(ix)
+  local notes = vim.tbl_keys(ix.docs)
+  table.sort(notes)
+  return notes
+end
+
+local function with_max_files(max, fn)
+  local old = index.MAX_FILES
+  index.MAX_FILES = max
+  local ok, err = pcall(fn)
+  index.MAX_FILES = old
+  assert(ok, err)
+end
+
+-- Stands in for vault.list so that a listing can be partial on demand.
+local function with_list(md, other, partial, fn)
+  local vault = require("rustim.notes.vault")
+  local list = vault.list
+  vault.list = function(_, cb)
+    vim.schedule(function()
+      cb(vim.list_slice(md), vim.list_slice(other), partial)
+    end)
+  end
+  local ok, err = pcall(fn)
+  vault.list = list
+  assert(ok, err)
+end
+
+T.test("refresh does not re-read unchanged files", function()
+  local ix = built({ ["a.md"] = "# A", ["sub/b.md"] = "# B", ["p.png"] = "x" })
+  local seen = spy_reload(ix)
+  refresh(ix)
+  T.eq(seen, {})
+  T.eq(vim.tbl_count(ix.docs), 2)
+  T.eq(ix.other, { ["p.png"] = true })
+end)
+
+T.test("refresh reloads a file whose size, seconds or nanoseconds changed", function()
+  local ix, root = built({ ["size.md"] = "# a", ["sec.md"] = "# a", ["nsec.md"] = "# a", ["same.md"] = "# a" })
+  -- A known baseline, so that each file below differs in exactly one respect.
+  for rel in pairs(ix.stats) do
+    assert(uv.fs_utime(root .. "/" .. rel, 1000, 1000))
+    ix:reload(rel)
+  end
+  for rel, change in pairs({
+    ["size.md"] = { "# longer", 1000 },
+    ["sec.md"] = { "# b", 1005 },
+    ["nsec.md"] = { "# c", 1000.5 },
+  }) do
+    write(root .. "/" .. rel, change[1])
+    assert(uv.fs_utime(root .. "/" .. rel, change[2], change[2]))
+  end
+  local seen = spy_reload(ix)
+  refresh(ix)
+  table.sort(seen)
+  T.eq(seen, { "nsec.md", "sec.md", "size.md" })
+  T.eq(ix.docs["size.md"].headings[1].text, "longer")
+  T.eq(ix.docs["sec.md"].headings[1].text, "b")
+  T.eq(ix.docs["nsec.md"].headings[1].text, "c")
+end)
+
+T.test("refresh adds new files and removes gone ones", function()
+  local ix, root = built({ ["gone.md"] = "---\naliases: al\n---\n", ["gone.png"] = "x", ["keep.md"] = "" })
+  assert(uv.fs_unlink(root .. "/gone.md"))
+  assert(uv.fs_unlink(root .. "/gone.png"))
+  write(root .. "/new.md", "# New")
+  write(root .. "/new.png", "x")
+  refresh(ix)
+  T.eq(note_names(ix), { "keep.md", "new.md" })
+  T.eq(ix.other, { ["new.png"] = true })
+  T.eq(ix.by_alias, {})
+  T.eq({ ix.by_name.gone, ix.by_name["gone.png"] }, {})
+  T.eq(ix.stats["gone.md"], nil)
+end)
+
+T.test("refresh leaves dirty entries alone", function()
+  local ix, root = built({ ["changed.md"] = "# disk", ["gone.md"] = "# disk" })
+  for _, rel in ipairs({ "changed.md", "gone.md", "fresh.md" }) do
+    ix:set(rel, { "# unsaved" }, { dirty = true })
+  end
+  write(root .. "/changed.md", "# changed on disk")
+  assert(uv.fs_unlink(root .. "/gone.md"))
+  refresh(ix)
+  for _, rel in ipairs({ "changed.md", "gone.md", "fresh.md" }) do
+    T.eq(ix.docs[rel].headings[1].text, "unsaved", rel)
+    T.eq(ix.dirty[rel], true, rel)
+  end
+end)
+
+T.test("refresh removes nothing after a partial listing", function()
+  local ix, root = built({ ["a.md"] = "# a", ["b.md"] = "# b", ["p.png"] = "x" })
+  write(root .. "/new.md", "# new")
+  write(root .. "/a.md", "# changed")
+  with_list({ "a.md", "new.md" }, {}, true, function()
+    refresh(ix)
+  end)
+  T.eq(note_names(ix), { "a.md", "b.md", "new.md" })
+  T.eq(ix.other, { ["p.png"] = true })
+  T.eq(ix.docs["a.md"].headings[1].text, "changed")
+end)
+
+T.test("refresh counts an oversized file once and forgets it when gone", function()
+  local ix, root = built({ ["big.md"] = string.rep("a", index.MAX_BYTES + 1), ["a.md"] = "" })
+  T.eq(ix.skipped, 1)
+  refresh(ix)
+  refresh(ix)
+  T.eq(ix.skipped, 1)
+  assert(uv.fs_unlink(root .. "/big.md"))
+  refresh(ix)
+  T.eq(ix.skipped, 0)
+end)
+
+T.test("refresh counts files beyond MAX_FILES once and follows the cap", function()
+  with_max_files(2, function()
+    local ix, root = built({ ["b.md"] = "", ["c.md"] = "", ["d.md"] = "" })
+    T.eq(ix.skipped, 1)
+    refresh(ix)
+    refresh(ix)
+    T.eq(ix.skipped, 1)
+    write(root .. "/a.md", "")
+    refresh(ix)
+    T.eq(note_names(ix), { "a.md", "b.md" })
+    T.eq(ix.skipped, 2)
+    assert(uv.fs_unlink(root .. "/a.md"))
+    assert(uv.fs_unlink(root .. "/b.md"))
+    refresh(ix)
+    T.eq(ix.skipped, 0)
+    T.eq(note_names(ix), { "c.md", "d.md" })
+  end)
+end)
+
+T.test("a second build does not count files beyond MAX_FILES again", function()
+  with_max_files(1, function()
+    local ix = built({ ["a.md"] = "", ["b.md"] = "" })
+    build(ix)
+    T.eq(ix.skipped, 1)
+  end)
+end)
+
+T.test("refresh during a build finishes the index and still calls back the build", function()
+  local ix = index.new(many_notes(50), "obsidian")
+  local order = {}
+  ix:build(function() order[#order + 1] = "build" end)
+  ix:refresh(function() order[#order + 1] = "refresh" end)
+  T.eq(vim.wait(20000, function() return #order >= 2 end), true, "both finished")
+  vim.wait(50)
+  T.eq(order, { "build", "refresh" })
+  T.eq(ix.ready, true)
+  T.eq(vim.tbl_count(ix.docs), 50)
+end)
+
+T.test("close cancels a refresh", function()
+  local ix, root = built({ ["a.md"] = "" })
+  write(root .. "/b.md", "")
+  local called = false
+  ix:refresh(function() called = true end)
+  ix:close()
+  vim.wait(500)
+  T.eq({ called, vim.tbl_count(ix.docs) }, { false, 1 })
+end)
