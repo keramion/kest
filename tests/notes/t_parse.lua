@@ -660,3 +660,84 @@ T.test("update leaves the rows far from an edit alone", function()
   end
   assert(replaced <= 2, replaced .. " rows were parsed again")
 end)
+
+T.test("frontmatter wikilinks and embeds are recorded with real byte columns", function()
+  local src = {
+    "---",
+    'related: "[[b]]"',
+    "embed: '![[i.png]]'",
+    "plain: [[c#H|Alias]]",
+    'pair: "[[d]] and [[e]]" # [[ignored]]',
+    'list: ["[[f]]", "![[g.png]]"]',
+    "block:",
+    '  - "[[h]]"',
+    "  - [[i]] # [[ignored2]]",
+    "meta:",
+    '  nested: "[[j]]"',
+    "raw_list: [ [[k]] ]",
+    "# [[comment_line]]",
+    "md: [x](y.md) ![z](z.png) #t",
+    "tags: [a]",
+    "aliases: [One]",
+    "---",
+    "body [[body_link]]",
+  }
+  local d = doc(src, obsidian)
+  local got = {}
+  for _, l in ipairs(d.links) do
+    got[#got + 1] = {
+      kind = l.kind,
+      target = l.target,
+      anchor = l.anchor,
+      alias = l.alias,
+      line = l.line,
+      text = src[l.line + 1]:sub(l.s + 1, l.e),
+    }
+  end
+  T.eq(got, {
+    { kind = "wiki", target = "b", line = 1, text = "[[b]]" },
+    { kind = "embed", target = "i.png", line = 2, text = "![[i.png]]" },
+    { kind = "wiki", target = "c", anchor = "H", alias = "Alias", line = 3, text = "[[c#H|Alias]]" },
+    { kind = "wiki", target = "d", line = 4, text = "[[d]]" },
+    { kind = "wiki", target = "e", line = 4, text = "[[e]]" },
+    { kind = "wiki", target = "f", line = 5, text = "[[f]]" },
+    { kind = "embed", target = "g.png", line = 5, text = "![[g.png]]" },
+    { kind = "wiki", target = "h", line = 7, text = "[[h]]" },
+    { kind = "wiki", target = "i", line = 8, text = "[[i]]" },
+    { kind = "wiki", target = "j", line = 10, text = "[[j]]" },
+    { kind = "wiki", target = "k", line = 11, text = "[[k]]" },
+    { kind = "wiki", target = "body_link", line = 17, text = "[[body_link]]" },
+  })
+  T.eq(doc(src, gfm).links, {})
+end)
+
+T.test("frontmatter wikilinks use exact byte offsets after multibyte keys", function()
+  local src = { "---", 'bezüg: "für [[b]]"', "---" }
+  local d = doc(src, obsidian)
+  T.eq(#d.links, 1)
+  local l = d.links[1]
+  T.eq(l.line, 1)
+  T.eq(src[2]:sub(l.s + 1, l.e), "[[b]]")
+  T.eq(src[2]:sub(l.inner_s + 1, l.inner_e), "b")
+end)
+
+T.test("rename updates a frontmatter wikilink (A2)", function()
+  local root = T.vault({
+    ["a.md"] = '---\nrelated: "[[b]]"\n---\nbody\n',
+    ["b.md"] = "b\n",
+  })
+  local ix = require("rustim.notes.index").new(root, "obsidian")
+  local done = false
+  ix:build(function()
+    done = true
+  end)
+  assert(vim.wait(10000, function()
+    return done
+  end))
+  local R = require("rustim.notes.rename")
+  local res = R.apply(ix, assert(R.plan(ix, { kind = "note", from = "b.md", to = "c.md" })))
+  T.eq(res.failed, {})
+  local content = io.open(root .. "/a.md"):read("*a")
+  T.eq(content:find("[[b]]", 1, true), nil)
+  T.eq(content:find("[[c]]", 1, true) ~= nil, true)
+end)

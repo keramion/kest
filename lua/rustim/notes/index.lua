@@ -1,6 +1,7 @@
 -- In-memory index of one vault. Keys are paths below the root with "/"; nothing
 -- is written to disk.
 local flavor = require("rustim.notes.flavor")
+local inline = require("rustim.notes.inline")
 local parse = require("rustim.notes.parse")
 local text = require("rustim.notes.text")
 local vault = require("rustim.notes.vault")
@@ -84,20 +85,34 @@ end
 
 -- Skipped files are remembered so that reloading one does not count it twice.
 local function skip(ix, rel)
-  local counted = ix.oversized[rel]
+  local counted = ix.oversized[rel] or ix.long_lines[rel]
   unmap(ix, rel)
   ix.stats[rel] = nil
+  ix.long_lines[rel] = nil
   if not counted then
-    ix.oversized[rel] = true
     ix.skipped = ix.skipped + 1
   end
+  ix.oversized[rel] = true
 end
 
 local function unskip(ix, rel)
   if ix.oversized[rel] then
     ix.oversized[rel] = nil
     ix.skipped = ix.skipped - 1
+  elseif ix.long_lines[rel] then
+    ix.long_lines[rel] = nil
+    ix.skipped = ix.skipped - 1
   end
+end
+
+local function has_long_line(lines)
+  local max_line = inline.MAX_LINE
+  for i = 1, #lines do
+    if #lines[i] > max_line then
+      return true
+    end
+  end
+  return false
 end
 
 --- Index `lines` as the content of the note `rel`, replacing what was known.
@@ -108,6 +123,10 @@ function Index:set(rel, lines, opts)
   local doc = parse.document(lines, flavor.get(self.flavor))
   unmap(self, rel)
   unskip(self, rel)
+  if has_long_line(lines) then
+    self.long_lines[rel] = true
+    self.skipped = self.skipped + 1
+  end
   self.docs[rel] = doc
   self.dirty[rel] = opts and opts.dirty or nil
   map_add(self.by_name, name_key(rel), rel)
@@ -343,6 +362,7 @@ function M.new(root, flavor_name)
     stats = {},
     dirty = {},
     oversized = {},
+    long_lines = {},
     skipped = 0,
     overflow = 0,
     ready = false,
