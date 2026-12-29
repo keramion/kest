@@ -1,5 +1,6 @@
 -- The only block-level Markdown syntax of the notes plugin. Columns are 0-based
 -- bytes.
+local flavor = require("rustim.notes.flavor")
 local inline = require("rustim.notes.inline")
 local text = require("rustim.notes.text")
 
@@ -39,41 +40,54 @@ local function frontmatter_end(src)
   end
 end
 
--- True if `line` leaves a `%%` comment open. inline.scan owns what counts as a
--- delimiter (code spans, escapes, addresses): an appended closer yields a
--- comment reaching the end only if some `%%` was still waiting for one.
-local function opens_percent(line, profile)
+-- The column of the `%%` that leaves a comment open on `line`, or nil.
+-- inline.scan owns what counts as a delimiter (code spans, escapes, addresses):
+-- an appended closer yields a comment reaching the end only if some `%%` was
+-- still waiting for one.
+local function open_percent(line, profile)
   if not (profile.comments and line:find("%%", 1, true)) then
-    return false
+    return nil
   end
   local probe = line .. " %%"
   if #probe > inline.MAX_LINE then
-    return select(2, line:gsub("%%%%", "")) % 2 == 1
+    -- Such a line has no inline constructs, so the exact column cannot matter.
+    return select(2, line:gsub("%%%%", "")) % 2 == 1 and #line or nil
   end
   for _, span in ipairs(inline.scan(probe, profile)) do
     if span.kind == "comment" and span.e == #probe then
-      return true
+      return span.s
     end
   end
-  return false
 end
 
--- The delimiter that ends a comment block left open by `line`, or nil.
--- An HTML comment must start its line, since `<!--` in prose is usually a
--- mention of it. `%%` also opens after text: its closer looks like its opener,
--- so missing one opener would invert every later block.
-local function opens_comment(line, profile)
-  local from = content_col(line) + 1
-  while line:sub(from, from + 3) == "<!--" do
+-- The column behind the HTML comments that start `line`, 0 without one, or nil
+-- if the last of them is still open. An HTML comment must start its line, since
+-- `<!--` in prose is usually a mention of it.
+local function html_comments_end(line)
+  local done = 0
+  while true do
+    local from = content_col(line:sub(done + 1)) + done + 1
+    if line:sub(from, from + 3) ~= "<!--" then
+      return done
+    end
     -- Searching from the dashes of the opener accepts `<!-->` as closed.
     local _, close = line:find("-->", from + 2, true)
     if not close then
-      return "-->"
+      return nil
     end
-    line = line:sub(close + 1)
-    from = content_col(line) + 1
+    done = close
   end
-  if opens_percent(line, profile) then
+end
+
+-- The delimiter that ends a comment block left open by `line`, or nil.
+-- `%%` also opens after text: its closer looks like its opener, so missing one
+-- opener would invert every later block.
+local function opens_comment(line, profile)
+  local rest = html_comments_end(line)
+  if not rest then
+    return "-->"
+  end
+  if open_percent(line:sub(rest + 1), profile) then
     return "%%"
   end
 end
@@ -373,6 +387,118 @@ function M.lines(src, profile)
 
   add_tables(src, out, offs)
   return out
+end
+
+-- The byte range of a text line that no comment hides. A comment block that
+-- starts or ends inside a line leaves part of that line with ctx "text".
+local function uncommented(line, l, profile)
+  -- Every `>` of the quote prefix comes before `text_col`.
+  local _, off = quote_prefix(line, l.quote)
+  local first = off + (html_comments_end(line:sub(off + 1)) or 0)
+  local last = open_percent(line:sub(first + 1), profile)
+  return first, last and first + last or #line
+end
+
+local LINK_KINDS = { wiki = true, embed = true, link = true, image = true }
+
+-- What a reader sees of a heading: its content between `from` and `to` without
+-- delimiters, link targets, comments, block ids and escaping backslashes.
+local function visible_text(line, spans, from, to)
+  -- A closing run of `#` is part of the heading syntax.
+  local closing = line:find("[ \t]+#+[ \t]*$", from + 1)
+  if closing then
+    to = math.min(to, closing - 1)
+  end
+
+  local hidden, literal = {}, {}
+  local function mark(set, s, e)
+    for col = s, e - 1 do
+      set[col] = true
+    end
+  end
+  for _, span in ipairs(spans) do
+    if span.kind == "comment" or span.kind == "blockid" then
+      mark(hidden, span.s, span.e)
+    else
+      mark(hidden, span.s, span.inner_s)
+      mark(hidden, span.inner_e, span.e)
+    end
+    -- Backslashes are ordinary characters in code and addresses.
+    if span.kind == "code" or span.kind == "url" then
+      mark(literal, span.s, span.e)
+    end
+  end
+  for at in line:gmatch("()%p") do
+    local col = at - 1
+    if not literal[col] and inline.is_escaped(line, col) then
+      hidden[col - 1] = true
+    end
+  end
+
+  local out = {}
+  for col = from, to - 1 do
+    if not hidden[col] then
+      out[#out + 1] = line:sub(col + 1, col + 1)
+    end
+  end
+  return vim.trim(table.concat(out))
+end
+
+-- Repeated headings get `-1`, `-2` as on GitHub, skipping anchors that another
+-- heading already took. `used` maps each taken anchor to its last suffix.
+local function unique_slug(used, base)
+  local slug = base
+  while used[slug] do
+    used[base] = used[base] + 1
+    slug = base .. "-" .. used[base]
+  end
+  used[slug] = 0
+  return slug
+end
+
+--- Everything a note declares: what the index keeps of it.
+---@param src string[]
+---@param profile table
+---@return table
+function M.document(src, profile)
+  local doc = { props = {}, headings = {}, links = {}, tags = {}, blocks = {}, tasks = {} }
+  local slugs = {}
+
+  for i, l in ipairs(M.lines(src, profile)) do
+    if l.ctx == "text" then
+      local line, row = src[i], i - 1
+      local first, last = uncommented(line, l, profile)
+      local spans = vim.tbl_filter(function(span)
+        return span.s >= first and span.s < last
+      end, inline.scan(line, profile))
+
+      for _, span in ipairs(spans) do
+        if LINK_KINDS[span.kind] then
+          span.line = row
+          doc.links[#doc.links + 1] = span
+        elseif span.kind == "tag" then
+          doc.tags[#doc.tags + 1] = { name = span.name, line = row, col = span.s, end_col = span.e }
+        elseif span.kind == "blockid" then
+          doc.blocks[#doc.blocks + 1] = { id = span.name, line = row }
+        end
+      end
+
+      if l.kind == "heading" and l.text_col >= first and l.text_col < last then
+        local title = visible_text(line, spans, l.text_col + l.level, last)
+        doc.headings[#doc.headings + 1] = {
+          level = l.level,
+          text = title,
+          line = row,
+          slug = unique_slug(slugs, flavor.slug(title)),
+        }
+      end
+      if l.task and l.text_col < last then
+        doc.tasks[#doc.tasks + 1] = { line = row, col = l.text_col, state = l.task }
+      end
+    end
+  end
+
+  return doc
 end
 
 return M

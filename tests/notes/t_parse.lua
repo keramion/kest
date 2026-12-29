@@ -249,3 +249,86 @@ T.test("a fence on a list item line or under it does not swallow the note", func
   T.eq(kinds({ "- a", "    ```", "    x", "    ```", "after" }), { "item", "fence", "code", "fence", "para" })
   T.eq(kinds({ "```", "    ```", "```", "after" }), { "fence", "code", "fence", "para" })
 end)
+
+local function doc(src, profile)
+  return parse.document(src, profile or obsidian)
+end
+
+local function each(list, name)
+  return vim.tbl_map(function(item)
+    return item[name]
+  end, list)
+end
+
+local EMPTY = { props = {}, headings = {}, links = {}, tags = {}, blocks = {}, tasks = {} }
+
+T.test("document of an empty note", function()
+  T.eq(doc({}), EMPTY)
+end)
+
+T.test("document extracts nothing from code, frontmatter or comments", function()
+  local hidden = "# h [[w]] ![[e]] [a](u) ![i](p) #tag ^id"
+  T.eq(doc({
+    "---", hidden, "---",
+    "```", hidden, "- [ ] t", "```",
+    "%%", hidden, "- [ ] t", "%%",
+    "<!--", hidden, "-->",
+    "`[[w]] #tag ^id`",
+    "%% [[w]] #tag %%",
+    "<!-- [[w]] #tag -->",
+    "> <!-- [[w]] --> <!-- #tag -->",
+  }), EMPTY)
+end)
+
+T.test("document stops at a comment that the line leaves open", function()
+  local d = doc({ "# A [[in]] %% [[out]] #no", "[[hidden]]", "%%", "- [ ] t #yes %% ^no", "%%" })
+  T.eq(each(d.headings, "text"), { "A in" })
+  T.eq(each(d.links, "target"), { "in" })
+  T.eq(each(d.tags, "name"), { "yes" })
+  T.eq(d.blocks, {})
+  T.eq(each(d.tasks, "line"), { 3 })
+end)
+
+T.test("document keeps what follows a leading html comment", function()
+  T.eq(each(doc({ "<!-- [[a]] --> [[b]]" }).links, "target"), { "b" })
+end)
+
+T.test("document headings", function()
+  local d = doc({ "# A [[b|c]]", "> ### x ###", "## *e* `f` [g](h) ==i== %%j%% ^k", "#", "# C#", "# a \\* b" })
+  T.eq(d.headings[1], { level = 1, text = "A c", line = 0, slug = "a-c" })
+  T.eq(d.headings[2], { level = 3, text = "x", line = 1, slug = "x" })
+  T.eq(each(d.headings, "text"), { "A c", "x", "e f g i", "", "C#", "a * b" })
+end)
+
+T.test("document numbers repeated slugs without collisions", function()
+  local d = doc({ "# a", "# A", "# a-1", "## a" })
+  T.eq(each(d.headings, "slug"), { "a", "a-1", "a-1-1", "a-2" })
+end)
+
+T.test("document links", function()
+  local d = doc({ "x [[n#h|al]] ![[e]]", "- [t](p.md#s) ![i](i.png)", "http://a.test #t" })
+  T.eq(each(d.links, "kind"), { "wiki", "embed", "link", "image" })
+  T.eq(each(d.links, "line"), { 0, 0, 1, 1 })
+  T.eq(d.links[1], {
+    kind = "wiki", s = 2, e = 12, inner_s = 8, inner_e = 10,
+    target = "n", anchor = "h", alias = "al", line = 0,
+  })
+end)
+
+T.test("document tags, also in headings", function()
+  local d = doc({ "# h #one", "| #two |" })
+  T.eq(d.tags, { { name = "one", line = 0, col = 4, end_col = 8 }, { name = "two", line = 1, col = 2, end_col = 6 } })
+  T.eq(d.headings[1].text, "h #one")
+end)
+
+T.test("document blocks and tasks", function()
+  local d = doc({ "text ^ab-1", "> - [x] done ^t", "1. [ ] open" })
+  T.eq(d.blocks, { { id = "ab-1", line = 0 }, { id = "t", line = 1 } })
+  T.eq(d.tasks, { { line = 1, col = 4, state = "x" }, { line = 2, col = 3, state = " " } })
+end)
+
+T.test("document follows the profile", function()
+  local d = doc({ "# :tada: [[w]] #t ^b" }, gfm)
+  T.eq(d.headings[1].text, "tada [[w]] #t ^b")
+  T.eq({ d.links, d.tags, d.blocks }, { {}, {}, {} })
+end)
