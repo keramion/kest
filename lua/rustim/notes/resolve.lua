@@ -1,10 +1,8 @@
 -- Pure link resolution over the in-memory vault index.
+local inline = require("rustim.notes.inline")
 local text = require("rustim.notes.text")
 
 local M = {}
-
--- Matches the scheme rule in inline.lua so URLs with a scheme never resolve as vault paths.
-local SCHEME_PATTERN = "^%a[%w+.%-]*:"
 
 local function is_md(s)
   return s:sub(-3) == ".md"
@@ -260,7 +258,8 @@ local function normalize_gfm(from_rel, decoded)
 end
 
 local function resolve_md(ix, from_rel, target, anchor)
-  if target:find(SCHEME_PATTERN) then
+  -- A URL with a scheme is never a path inside the vault.
+  if inline.has_scheme(target) then
     return nil
   end
 
