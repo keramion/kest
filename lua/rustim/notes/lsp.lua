@@ -1,5 +1,6 @@
 -- In-process LSP server of rustim notes, so that Neovim's own LSP mappings and
 -- menus work in notes. Positions are 0-based bytes.
+local complete = require("rustim.notes.complete")
 local flavor = require("rustim.notes.flavor")
 local index = require("rustim.notes.index")
 local inline = require("rustim.notes.inline")
@@ -16,6 +17,15 @@ local HOVER_LINES = 20
 -- A minified blob on one line would otherwise fill the hover window.
 local HOVER_LINE_BYTES = 500
 local DIAGNOSTIC_DELAY_MS = 200
+local CREATE_NOTE = "rustim_notes.createNote"
+-- The attachments Obsidian knows. Any other dot is part of a note's name, as in
+-- "Release 1.2".
+local ATTACHMENTS = {}
+for ext in
+  ("avif bmp gif jpeg jpg png svg webp flac m4a mp3 ogg wav 3gp mkv mov mp4 ogv webm pdf canvas base"):gmatch("%S+")
+do
+  ATTACHMENTS[ext] = true
+end
 
 -- The buffer a request is about. `vim.uri_to_bufnr` would create missing ones.
 local function loaded_buffer(uri)
@@ -136,14 +146,15 @@ local function symbols(lines, profile)
   return roots
 end
 
--- Hints for the links that lead nowhere or to more than one file.
+-- Hints for the links that lead nowhere or to more than one file. Also returns
+-- the former with their spans, for which a note could be created.
 local function diagnostics(ix, buf)
   local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
   local from = rel_of(ix.root, buf)
-  local out = {}
+  local out, broken = {}, {}
   -- Without a place in the vault, relative links cannot be judged.
   if not from then
-    return out
+    return out, broken
   end
   for _, span in ipairs(parse.document(lines, flavor.get(ix.flavor)).links) do
     local hit = resolve.link(ix, from, span)
@@ -164,9 +175,64 @@ local function diagnostics(ix, buf)
         source = NAME,
         message = message,
       }
+      if not hit then
+        broken[#broken + 1] = { diagnostic = out[#out], span = span }
+      end
     end
   end
-  return out
+  return out, broken, from
+end
+
+-- A note can be created only where it will be indexed afterwards: writable, not
+-- in a skipped folder and not reached through a symlink.
+local function creatable(root, rel)
+  if type(rel) ~= "string" or vault.excluded(rel) then
+    return false
+  end
+  local path = vault.writable(root, rel)
+  local prefix = root:sub(-1) == "/" and root or (root .. "/")
+  -- Folded, because resolved paths are lowercase on Windows.
+  return path ~= nil and text.fold(path) == text.fold(prefix .. rel)
+end
+
+-- The note that would make the broken link `span` in `from` work, if any.
+local function missing_note(ix, from, span)
+  local rel = span.target
+  if span.kind == "link" or span.kind == "image" then
+    rel = vim.uri_decode(rel)
+    local dir = vim.fs.dirname(from)
+    if vim.startswith(rel, "/") then
+      rel = rel:sub(2)
+    elseif dir ~= "." then
+      rel = dir .. "/" .. rel
+    end
+    rel = vim.fs.normalize(rel, { expand_env = false })
+  end
+  local ext = rel:match("%.([^./]+)$")
+  if ext ~= "md" then
+    if ext and ATTACHMENTS[ext:lower()] then
+      return nil
+    end
+    rel = rel .. ".md"
+  end
+  -- The path above is only a guess. Resolution decides whether the link would
+  -- reach that file, so ask it with an index that holds nothing else.
+  local probe = index.new(ix.root, ix.flavor)
+  probe:set(rel, {})
+  local hit = resolve.link(probe, from, span)
+  if hit and hit.rel == rel and creatable(ix.root, rel) then
+    return rel
+  end
+end
+
+-- Whether the diagnostic range touches the requested one, which is empty when
+-- it is just the cursor.
+local function overlaps(range, wanted)
+  local function before(a, b)
+    return a.line < b.line or (a.line == b.line and a.character < b.character)
+  end
+  local first, last = wanted.start, wanted["end"]
+  return before(first, range["end"]) and (before(range.start, last) or not before(first, range.start))
 end
 
 local handlers = {}
@@ -183,9 +249,65 @@ handlers["initialize"] = function()
       documentSymbolProvider = true,
       hoverProvider = true,
       referencesProvider = true,
+      codeActionProvider = { codeActionKinds = { "quickfix" } },
+      executeCommandProvider = { commands = { CREATE_NOTE } },
     },
     serverInfo = { name = NAME },
   }
+end
+
+handlers["textDocument/completion"] = function(ix, params)
+  local buf = ix and loaded_buffer(params.textDocument.uri)
+  if not buf then
+    return {}
+  end
+  local row, col = params.position.line, params.position.character
+  local line = vim.api.nvim_buf_get_lines(buf, row, row + 1, false)[1]
+  return complete.items(ix, rel_of(ix.root, buf), line, row, col)
+end
+
+handlers["textDocument/codeAction"] = function(ix, params)
+  local out, seen = {}, {}
+  local buf = ix and ix.ready and loaded_buffer(params.textDocument.uri)
+  if not buf then
+    return out
+  end
+  -- Judged afresh, because the client's diagnostics can lag behind the buffer.
+  local _, broken, from = diagnostics(ix, buf)
+  for _, link in ipairs(broken) do
+    local rel = overlaps(link.diagnostic.range, params.range) and missing_note(ix, from, link.span)
+    if rel and not seen[rel] then
+      seen[rel] = true
+      local title = "Create note " .. rel
+      out[#out + 1] = {
+        title = title,
+        kind = "quickfix",
+        diagnostics = { link.diagnostic },
+        command = { title = title, command = CREATE_NOTE, arguments = { rel } },
+      }
+    end
+  end
+  return out
+end
+
+handlers["workspace/executeCommand"] = function(ix, params, republish)
+  if params.command ~= CREATE_NOTE then
+    error("unknown command: " .. tostring(params.command), 0)
+  end
+  if not ix then
+    error("there is no notes index", 0)
+  end
+  local rel = params.arguments and params.arguments[1]
+  -- Arguments come from the caller, so they are checked again here.
+  if not creatable(ix.root, rel) then
+    error("cannot create a note at " .. tostring(rel), 0)
+  end
+  local ok, err = vault.write_new(ix.root, rel, "")
+  if not ok then
+    error("cannot create " .. rel .. ": " .. tostring(err), 0)
+  end
+  ix:reload(rel)
+  republish()
 end
 
 handlers["textDocument/definition"] = function(ix, params)
@@ -258,6 +380,7 @@ local function server(ix)
     local closing, last_id = false, 0
     -- The pending publication of each open document.
     local timers = {}
+    local opened = {}
 
     local function cancel(uri)
       local timer = timers[uri]
@@ -296,6 +419,13 @@ local function server(ix)
       )
     end
 
+    -- A new file can mend links in any open note, not only in the one at hand.
+    local function republish()
+      for uri in pairs(opened) do
+        publish_after(uri, 0)
+      end
+    end
+
     local function close()
       if not closing then
         closing = true
@@ -318,7 +448,7 @@ local function server(ix)
           -- Methods without a handler get an empty result rather than an error,
           -- which the user would see for every advertised trigger character.
           if handler then
-            ok, result = pcall(handler, ix, params)
+            ok, result = pcall(handler, ix, params, republish)
           end
           if notify_reply_cb then
             notify_reply_cb(id)
@@ -335,8 +465,10 @@ local function server(ix)
         if method == "exit" then
           close()
         elseif method == "textDocument/didClose" then
+          opened[params.textDocument.uri] = nil
           cancel(params.textDocument.uri)
         elseif ix and method == "textDocument/didOpen" then
+          opened[params.textDocument.uri] = true
           publish_after(params.textDocument.uri, 0)
         elseif ix and method == "textDocument/didChange" then
           publish_after(params.textDocument.uri, DIAGNOSTIC_DELAY_MS)
