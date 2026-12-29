@@ -468,3 +468,320 @@ T.test("a backtick vault setting is never handed to the shell", function()
   T.eq(configured.vault, nil)
   T.eq(vim.uv.fs_stat(marker), nil)
 end)
+
+local function run_list(root)
+  local done = false
+  local md, other, partial, in_fast
+  vault.list(root, function(m, o, p)
+    md, other, partial = m, o, p
+    in_fast = vim.in_fast_event()
+    done = true
+  end)
+  local ok = vim.wait(5000, function() return done end, 10)
+  assert(ok, "vault.list callback did not fire within 5s")
+  return md, other, partial, in_fast
+end
+
+local function with_path(new_path, fn)
+  local old_path = vim.env.PATH
+  vim.env.PATH = new_path
+  local ok, err = pcall(fn)
+  vim.env.PATH = old_path
+  if not ok then error(err, 0) end
+end
+
+local function with_home(new_home, fn)
+  local old_home = vim.env.HOME
+  vim.env.HOME = new_home
+  local ok, err = pcall(fn)
+  vim.env.HOME = old_home
+  if not ok then error(err, 0) end
+end
+
+T.test("list matches between rg and vim.fs.dir for hidden, ignored, symlinked, and excluded files", function()
+  local root = T.vault({
+    ["a.md"] = "a",
+    ["sub/b.md"] = "b",
+    ["my note.md"] = "space",
+    ["-dash.md"] = "dash",
+    ["café.md"] = "utf8",
+    ["notes.txt"] = "txt",
+    ["img/pic.png"] = "png",
+    ["other/target"] = "file named target",
+    ["other/node_modules"] = "file named node_modules",
+    [".hidden.md"] = "hidden",
+    [".dir/c.md"] = "in hidden dir",
+    [".gitignore"] = "ignored.md\nsub/ign_dir/\n",
+    ["ignored.md"] = "ignored",
+    ["sub/.ignore"] = "ign2.md\n",
+    ["sub/ign2.md"] = "ignored2",
+    ["sub/ign_dir/kept.md"] = "ignored dir kept",
+    [".git/HEAD"] = "ref: refs/heads/main\n",
+    [".git/x.md"] = "x",
+    ["sub/.git/y.md"] = "y",
+    [".jj/repo/a"] = "jj",
+    [".obsidian/app.json"] = "{}",
+    [".obsidian/daily-notes.json"] = "{}",
+    [".trash/old.md"] = "trash",
+    ["node_modules/pkg/index.js"] = "js",
+    ["sub/node_modules/p.md"] = "nm",
+    ["target/debug/out"] = "bin",
+    ["sub/target/s.md"] = "tgt",
+  })
+  local outside = T.vault({
+    ["ext.md"] = "ext",
+    ["extdir/in.md"] = "in",
+  })
+  local empty_bin = T.vault({})
+  symlink(outside .. "/ext.md", root .. "/link_out.md")
+  symlink(root .. "/a.md", root .. "/link_in.md")
+  symlink(outside .. "/extdir", root .. "/link_dir")
+  symlink(root .. "/sub", root .. "/link_in_dir")
+  symlink(root .. "/does_not_exist", root .. "/dangling.md")
+
+  local expected_md = {
+    "-dash.md",
+    ".dir/c.md",
+    ".hidden.md",
+    "a.md",
+    "café.md",
+    "ignored.md",
+    "my note.md",
+    "sub/b.md",
+    "sub/ign2.md",
+    "sub/ign_dir/kept.md",
+  }
+  local expected_other = {
+    ".gitignore",
+    "img/pic.png",
+    "notes.txt",
+    "other/node_modules",
+    "other/target",
+    "sub/.ignore",
+  }
+
+  local rg_md, rg_other, rg_partial, rg_fast = run_list(root)
+  T.eq(rg_md, expected_md, "rg md")
+  T.eq(rg_other, expected_other, "rg other")
+  T.eq(rg_partial, false, "rg partial")
+  T.eq(rg_fast, false, "rg callback on main loop")
+
+  with_path(empty_bin, function()
+    local fs_md, fs_other, fs_partial, fs_fast = run_list(root)
+    T.eq(fs_md, rg_md, "fallback md matches rg")
+    T.eq(fs_other, rg_other, "fallback other matches rg")
+    T.eq(fs_partial, false, "fallback partial")
+    T.eq(fs_fast, false, "fallback callback on main loop")
+  end)
+end)
+
+T.test("list returns empty non-partial result for empty vault and excluded-only vault", function()
+  local empty = T.vault({})
+  local only_excluded = T.vault({
+    [".git/HEAD"] = "ref",
+    [".obsidian/app.json"] = "{}",
+    ["target/debug/bin"] = "x",
+  })
+  local empty_bin = T.vault({})
+
+  for _, root in ipairs({ empty, only_excluded }) do
+    local md, other, partial, fast = run_list(root)
+    T.eq(md, {})
+    T.eq(other, {})
+    T.eq(partial, false)
+    T.eq(fast, false)
+
+    with_path(empty_bin, function()
+      local fmd, fother, fpartial, ffast = run_list(root)
+      T.eq(fmd, {})
+      T.eq(fother, {})
+      T.eq(fpartial, false)
+      T.eq(ffast, false)
+    end)
+  end
+end)
+
+T.test("list does not exclude a vault root named target", function()
+  local base = T.vault({ ["target/a.md"] = "in", ["target/sub/target/b.md"] = "excluded" })
+  local root = base .. "/target"
+  local empty_bin = T.vault({})
+
+  local md, other, partial = run_list(root)
+  T.eq(md, { "a.md" })
+  T.eq(other, {})
+  T.eq(partial, false)
+
+  with_path(empty_bin, function()
+    local fmd, fother, fpartial = run_list(root)
+    T.eq(fmd, { "a.md" })
+    T.eq(fother, {})
+    T.eq(fpartial, false)
+  end)
+end)
+
+T.test("list refuses /, HOME, missing paths, and files", function()
+  local root = T.vault({ ["a.md"] = "ok" })
+  local fake_home = T.vault({ ["secret.md"] = "nope" })
+
+  for _, target in ipairs({ "/", root .. "/missing", root .. "/a.md" }) do
+    local md, other, partial, fast = run_list(target)
+    T.eq(md, {})
+    T.eq(other, {})
+    T.eq(partial, false)
+    T.eq(fast, false)
+  end
+
+  with_home(fake_home, function()
+    local md, other, partial, fast = run_list(fake_home)
+    T.eq(md, {})
+    T.eq(other, {})
+    T.eq(partial, false)
+    T.eq(fast, false)
+  end)
+end)
+
+T.test("list reports partial=true with printed files when rg exits with code 2", function()
+  if uv.geteuid and uv.geteuid() == 0 then return end
+  local root = T.vault({ ["ok.md"] = "ok", ["note.txt"] = "txt" })
+  local locked = root .. "/locked"
+  vim.fn.mkdir(locked, "p")
+  assert(uv.fs_chmod(locked, 0))
+
+  local ok, err = pcall(function()
+    local md, other, partial, fast = run_list(root)
+    T.eq(md, { "ok.md" })
+    T.eq(other, { "note.txt" })
+    T.eq(partial, true)
+    T.eq(fast, false)
+  end)
+  uv.fs_chmod(locked, 493)
+  if not ok then error(err, 0) end
+end)
+
+T.test("list ignores unreadable directories inside excluded folders without partial=true", function()
+  if uv.geteuid and uv.geteuid() == 0 then return end
+  local root = T.vault({ ["ok.md"] = "ok" })
+  local locked = root .. "/target/locked"
+  vim.fn.mkdir(locked, "p")
+  assert(uv.fs_chmod(locked, 0))
+
+  local ok, err = pcall(function()
+    local md, other, partial = run_list(root)
+    T.eq(md, { "ok.md" })
+    T.eq(other, {})
+    T.eq(partial, false)
+  end)
+  uv.fs_chmod(locked, 493)
+  if not ok then error(err, 0) end
+end)
+
+T.test("obsidian_settings reads valid daily-notes.json and templates.json including UTF-8 BOM", function()
+  local bom = "\239\187\191"
+  local root = T.vault({
+    [".obsidian/daily-notes.json"] = bom .. [[{"folder":"Daily Notes","format":"YYYY/MM/DD","template":"Templates/Daily","autorun":true}]],
+    [".obsidian/templates.json"] = [[{"folder":"Templates/Sub/","dateFormat":"YYYY-MM-DD"}]],
+  })
+  T.eq(vault.obsidian_settings(root), {
+    daily = {
+      folder = "Daily Notes",
+      format = "YYYY/MM/DD",
+      template = "Templates/Daily",
+    },
+    templates = {
+      folder = "Templates/Sub",
+    },
+  })
+end)
+
+T.test("obsidian_settings returns empty sections when files are missing or invalid JSON", function()
+  local missing = T.vault({})
+  T.eq(vault.obsidian_settings(missing), { daily = {}, templates = {} })
+
+  local bad = T.vault({
+    [".obsidian/daily-notes.json"] = "{not valid json",
+    [".obsidian/templates.json"] = "[1, 2, 3]",
+  })
+  T.eq(vault.obsidian_settings(bad), { daily = {}, templates = {} })
+
+  local scalar = T.vault({
+    [".obsidian/daily-notes.json"] = [["just a string"]],
+    [".obsidian/templates.json"] = "null",
+  })
+  T.eq(vault.obsidian_settings(scalar), { daily = {}, templates = {} })
+end)
+
+T.test("obsidian_settings ignores non-string, empty, and control-char values", function()
+  local root = T.vault({
+    [".obsidian/daily-notes.json"] = [[{"folder":123,"format":"YYYY-MM-DD","template":true}]],
+    [".obsidian/templates.json"] = [[{"folder":["Templates"]}]],
+  })
+  T.eq(vault.obsidian_settings(root), {
+    daily = { format = "YYYY-MM-DD" },
+    templates = {},
+  })
+
+  local blanks = T.vault({
+    [".obsidian/daily-notes.json"] = [[{"folder":"","format":"","template":"   "}]],
+    [".obsidian/templates.json"] = [[{"folder":"bad\u0000dir"}]],
+  })
+  T.eq(vault.obsidian_settings(blanks), { daily = {}, templates = {} })
+end)
+
+T.test("obsidian_settings ignores hostile folder and template paths that leave the root", function()
+  local outside = T.vault({ ["secret.md"] = "out" })
+
+  for _, bad_path in ipairs({
+    "../../x",
+    "sub/../../x",
+    "sub/../daily",
+    "/etc",
+    "~/notes",
+    ".",
+    "./daily",
+    "escape_dir",
+    "escape_dir/sub",
+    "escape_tpl.md",
+  }) do
+    local cfg_root = T.vault({
+      [".obsidian/daily-notes.json"] = vim.json.encode({
+        folder = bad_path,
+        format = "YYYY-MM-DD",
+        template = bad_path,
+      }),
+      [".obsidian/templates.json"] = vim.json.encode({
+        folder = bad_path,
+      }),
+    })
+    symlink(outside, cfg_root .. "/escape_dir")
+    symlink(outside .. "/secret.md", cfg_root .. "/escape_tpl.md")
+
+    T.eq(vault.obsidian_settings(cfg_root), {
+      daily = { format = "YYYY-MM-DD" },
+      templates = {},
+    }, "expected hostile path ignored: " .. bad_path)
+  end
+
+  local tpl_root = T.vault({
+    [".obsidian/daily-notes.json"] = vim.json.encode({
+      format = "YYYY-MM-DD",
+      template = "escape_tpl",
+    }),
+  })
+  symlink(outside .. "/secret.md", tpl_root .. "/escape_tpl.md")
+  T.eq(vault.obsidian_settings(tpl_root), {
+    daily = { format = "YYYY-MM-DD" },
+    templates = {},
+  }, "expected extensionless template resolving to escaping .md symlink ignored")
+end)
+
+T.test("obsidian_settings ignores symlinked JSON files pointing outside the vault", function()
+  local outside = T.vault({
+    ["daily-notes.json"] = [[{"folder":"Daily","format":"YYYY-MM-DD","template":"Tpl"}]],
+    ["templates.json"] = [[{"folder":"Templates"}]],
+  })
+  local root = T.vault({ [".obsidian/app.json"] = "{}" })
+  symlink(outside .. "/daily-notes.json", root .. "/.obsidian/daily-notes.json")
+  symlink(outside .. "/templates.json", root .. "/.obsidian/templates.json")
+
+  T.eq(vault.obsidian_settings(root), { daily = {}, templates = {} })
+end)
