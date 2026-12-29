@@ -192,3 +192,164 @@ T.test("ascii mode draws only ascii", function()
     assert(not drawn:find("[\128-\255]"), drawn)
   end
 end)
+
+-- What each row looks like on screen once its marks are applied.
+local function shown(lines, profile, opts, first, last)
+  profile = profile or obsidian
+  first, last = first or 0, last or #lines
+  local got = marks.compute(lines, parse.lines(lines, profile), first, last, profile, opts or narrow)
+  local out = {}
+  for row = first, last - 1 do
+    local line, before, instead, hidden = lines[row + 1], {}, {}, {}
+    for _, mark in ipairs(got) do
+      local col, m = mark[2], mark[3]
+      if mark[1] == row then
+        local drawn = ""
+        for _, chunk in ipairs(m.virt_text or {}) do
+          drawn = drawn .. chunk[1]
+        end
+        if m.virt_text_pos == "inline" then
+          before[col] = (before[col] or "") .. drawn
+        elseif m.virt_text_pos == "overlay" then
+          instead[col] = drawn
+          for i = col + 1, m.end_col - 1 do
+            hidden[i] = true
+          end
+        elseif m.conceal then
+          for i = col, m.end_col - 1 do
+            hidden[i] = true
+          end
+        end
+      end
+    end
+    local text = {}
+    for col = 0, #line do
+      text[#text + 1] = before[col] or ""
+      if col < #line and not hidden[col] then
+        text[#text + 1] = instead[col] or line:sub(col + 1, col + 1)
+      end
+    end
+    out[#out + 1] = table.concat(text)
+  end
+  return out
+end
+
+local function tbl(name, lines, expected, profile, opts)
+  T.test(name, function()
+    T.eq(shown(lines, profile, opts), expected)
+  end)
+end
+
+tbl("table aligns left, center, right and none",
+  { "| l | c | r | n |", "|:--|:-:|--:|---|", "| long | long | long | long |", "|a|b|c|d|" }, {
+    "| l    |  c   |    r | n    |",
+    "|------|------|------|------|",
+    "| long | long | long | long |",
+    "| a    |  b   |    c | d    |",
+  })
+
+tbl("table padding already in the source does not count",
+  { "| h      | h |", "|-------:|---|", "| abc    |   x   |" }, {
+    "|   h | h |",
+    "|-----|---|",
+    "| abc | x |",
+  })
+
+tbl("table measures wide characters by display width",
+  { "| a | b |", "|--:|---|", "| 日本 | é |" }, {
+    "|    a | b |",
+    "|------|---|",
+    "| 日本 | é |",
+  })
+
+tbl("table measures what inline marks leave visible",
+  { "| h | i |", "|--:|--:|", "| **b** | [[Note\\|al]] |", "| abc | ![[N]] |" }, {
+    "|   h |        i |",
+    "|-----|----------|",
+    "|   b |       al |",
+    "| abc | embed: N |",
+  })
+
+tbl("table without outer pipes and with empty cells",
+  { "a | bb", "--|---", "| | x |" }, {
+    " a | bb ",
+    "---|----",
+    "|   | x  |",
+  })
+
+tbl("table in a quote", { "> | a |", "> |---|", "> | bb |" }, {
+  "| | a  |",
+  "| |----|",
+  "| | bb |",
+})
+
+tbl("table cells beyond the header stay as written", { "|a|", "|-|", "|bb| **c** |" }, {
+  "| a  |",
+  "|----|",
+  "| bb | c |",
+})
+
+tbl("no inline construct reaches across table cells", { "| **a | b** |", "|---|---|" }, {
+  "| **a | b** |",
+  "|-----|-----|",
+})
+
+tbl("table hides what an open comment hides", { "| a | b |", "|---|---|", "| c %% d | e |" }, {
+  "| a | b |",
+  "|---|---|",
+  "| c ",
+})
+
+tbl("table uses box characters with a nerd font", { "|a|", "|-|" }, {
+  "│ a │",
+  "│───│",
+}, obsidian, nerd)
+
+T.test("a partial range pads as the whole table does", function()
+  local lines = { "text", "|h|i|", "|:-|-:|", "|a|b|", "|wider|**widest**|", "", "|x|", "|-|" }
+  local whole = shown(lines)
+  for row = 0, #lines - 1 do
+    T.eq(shown(lines, nil, nil, row, row + 1), { whole[row + 1] }, "row " .. row)
+  end
+  T.eq(whole[4], "| a     |      b |")
+  local got = marks.compute(lines, parse.lines(lines, obsidian), 3, 4, obsidian, narrow)
+  for _, mark in ipairs(got) do
+    T.eq(mark[1], 3)
+  end
+end)
+
+T.test("table bars are overlays and padding is inline", function()
+  local got = compute({ "|a|", "|-|" })
+  T.eq(got[1], overlay(0, "|", RULE, 0, 1))
+  T.eq(got[2], { 0, 1, { virt_text = { { " " } }, virt_text_pos = "inline" } })
+end)
+
+-- Padding, concealing and overlays meet on the same bytes, and only the screen
+-- shows how Neovim combines them.
+T.test("a drawn table lines up on screen", function()
+  local lines = { "| h | i | j |", "|:-:|--:|---|", "| **bold** | ![[N]] | |", "|x|y|日本|" }
+  local buf = vim.api.nvim_create_buf(false, true)
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+  vim.api.nvim_set_current_buf(buf)
+  vim.wo.conceallevel, vim.wo.concealcursor, vim.wo.wrap = 2, "n", false
+  local ns = vim.api.nvim_create_namespace("t_marks")
+  for _, mark in ipairs(compute(lines, obsidian, { nerd = true, width = 80 })) do
+    vim.api.nvim_buf_set_extmark(buf, ns, mark[1], mark[2], mark[3])
+  end
+  vim.cmd("redraw!")
+  local screen = {}
+  for row = 1, #lines do
+    local text = {}
+    for col = 1, 30 do
+      text[#text + 1] = vim.fn.screenstring(row, col)
+    end
+    screen[row] = vim.trim(table.concat(text))
+  end
+  T.eq(screen, {
+    "│  h   │   i │ j    │",
+    "│──────│─────│──────│",
+    "│ bold │ 󰈔 N │      │",
+    "│  x   │   y │ 日本 │",
+  })
+  vim.api.nvim_buf_delete(buf, { force = true })
+end)
