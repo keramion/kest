@@ -490,3 +490,103 @@ T.test("[[sub/note]] resolves by path suffix", function()
   local hit = wiki_link(ix, "a.md", "[[sub/note]]")
   T.eq(hit and hit.rel, "area/sub/note.md")
 end)
+
+-- Brute-force reference for checking that backlinks filtering never alters results.
+local function brute_backlinks(ix, rel)
+  local out = {}
+  for from_rel, doc in pairs(ix.docs) do
+    for _, span in ipairs(doc.links) do
+      local hit = resolve.link(ix, from_rel, span)
+      if hit and hit.rel == rel then
+        out[#out + 1] = { rel = from_rel, line = span.line, col = span.s, end_col = span.e }
+      end
+    end
+  end
+  table.sort(out, function(a, b)
+    if a.rel ~= b.rel then
+      return a.rel < b.rel
+    end
+    if a.line ~= b.line then
+      return a.line < b.line
+    end
+    return a.col < b.col
+  end)
+  return out
+end
+
+T.test("backlinks matches resolving every link for both flavors across edge cases", function()
+  local notes = {
+    ["docs/Target Note.md"] = {
+      "---",
+      'aliases: ["Über Alias", "ns/slash-alias", "trail/"]',
+      "---",
+      "# Heading One",
+      "block ^b1",
+      "self [[#Heading One]] and [h](#heading-one) and [[Target Note#^b1]]",
+    },
+    ["docs/other.md"] = {
+      "wiki [[Target Note]] [[target note#Heading One|x]] [[docs/Target Note]]",
+      "alias [[über alias]] [[NS/SLASH-ALIAS]] [[trail/]]",
+      "md [rel](./Target%20Note.md#heading-one) [raw](./Target Note.md) [enc](Target%20Note%2emd)",
+      "slash [es](docs%2fTarget%20Note.md) [dot](Target%20Note.md/.) [up](Target%20Note.md/x/..)",
+      "md alias [a](%C3%BCber%20alias) [sa](ns/slash-alias) [ts](trail/)",
+      "ext [u](https://example.com/Target%20Note.md) [n](Target%20Note.md%00.x)",
+      "self-like [[#Heading One]] [s](#heading-one)",
+    },
+    ["docs/sub/child.md"] = {
+      "up [p](../Target%20Note.md) [a](/docs/Target%20Note.md) [w](Target%20Note)",
+      "missing [m](../missing.md) [e](Target%20Note.md/)",
+    },
+    ["dup/same.md"] = { "# D1" },
+    ["other/same.md"] = { "# D2" },
+    ["dup/from.md"] = { "[[same]] [s](./same.md) [d](./same.md/.)" },
+    ["literal/a%20b.md"] = { "# Pct" },
+    ["from_pct.md"] = { "[[a%20b]] [p](./literal/a%2520b.md) [w](./literal/a%20b.md)" },
+  }
+  local targets = {
+    "docs/Target Note.md",
+    "docs/other.md",
+    "docs/sub/child.md",
+    "dup/same.md",
+    "other/same.md",
+    "literal/a%20b.md",
+    "assets/pic.png",
+    "missing.md",
+  }
+
+  for _, fl in ipairs({ "obsidian", "gfm" }) do
+    local ix = index.new("/vault", fl)
+    for rel, lines in pairs(notes) do
+      ix:set(rel, lines)
+    end
+    ix:add_other("assets/pic.png")
+    ix:set("img.md", { "![[pic.png]] ![p](../assets/pic.png) ![d](./assets/pic.png/.)" })
+    for _, rel in ipairs(targets) do
+      T.eq(resolve.backlinks(ix, rel), brute_backlinks(ix, rel), fl .. " " .. rel)
+    end
+  end
+end)
+
+T.test("backlinks handles trailing slash wiki alias and dot segments", function()
+  local ix = index.new("/vault", "obsidian")
+  ix:set("a/b.md", { "---", 'aliases: ["foo/bar"]', "---", "# B" })
+  ix:set("c.md", { "[[foo/bar]] [x](a/b.md/.) [y](a/b.md/z/..) [z](foo/bar)" })
+  T.eq(resolve.backlinks(ix, "a/b.md"), brute_backlinks(ix, "a/b.md"))
+end)
+
+T.test("backlinks skips resolving links whose target cannot name the note", function()
+  local ix = index.new("/vault", "obsidian")
+  ix:set("target.md", { "---", "aliases: [Nick]", "---", "# T" })
+  ix:set("other.md", { "[[target]] [[nick]] [[unrelated]] [[another]] [u](other.md) [[#H]]" })
+  local calls = 0
+  local orig = resolve.link
+  resolve.link = function(...)
+    calls = calls + 1
+    return orig(...)
+  end
+  local ok, hits = pcall(resolve.backlinks, ix, "target.md")
+  resolve.link = orig
+  assert(ok, hits)
+  T.eq(#hits, 2)
+  assert(calls <= 2, "expected at most 2 resolve.link calls, got " .. calls)
+end)

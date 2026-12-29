@@ -548,3 +548,22 @@ T.test("inline.scan keeps emoji and letters of every script in tag names", funct
     T.eq(tag_names("#" .. name), { name })
   end
 end)
+
+T.test("early exits return nothing on plain prose and partial triggers", function()
+  local plain_lines = {
+    "",
+    "Just plain text with numbers 12345 and punctuation.,;!?()-+",
+    "> quoted line without syntax",
+    "---",
+    "single = and ~ and < and % and ] and ( and !",
+    "brackets [without] parens or double brackets",
+    "colon: without scheme or closing colon",
+    "http without colon-slash-slash",
+    "slash / and // without colon",
+  }
+  for _, line in ipairs(plain_lines) do
+    for _, prof in ipairs({ flavor.profiles.obsidian, flavor.profiles.gfm, {} }) do
+      T.eq(inline.scan(line, prof), {}, line)
+    end
+  end
+end)
