@@ -7,6 +7,11 @@ M.MAX_LINE = 4096
 
 local BACKSLASH = 92
 
+--- True if `target` starts with a URL scheme and so is an address, not a path.
+function M.has_scheme(target)
+  return target:find("^%a[%w+.%-]*:") ~= nil
+end
+
 --- True if an odd number of backslashes precedes byte `col`: pairs of
 --- backslashes escape each other and leave the byte active.
 function M.is_escaped(line, col)
@@ -277,7 +282,7 @@ local function split_destination(dest)
   dest = dest:gsub("\\(%p)", "%1")
   local hash = dest:find("#", 1, true)
   -- In a URL the fragment is part of the address, not a heading of a note.
-  if not hash or dest:find("^%a[%w+.%-]*:") then
+  if not hash or M.has_scheme(dest) then
     return dest ~= "" and dest or nil
   end
   local target, anchor = dest:sub(1, hash - 1), dest:sub(hash + 1)

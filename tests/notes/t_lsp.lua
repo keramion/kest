@@ -255,3 +255,116 @@ T.test("without an index the client starts and finds nothing", function()
   stop(client)
   vim.api.nvim_buf_delete(buf, { force = true })
 end)
+
+local function symbols(client, buf)
+  return request(client, buf, "textDocument/documentSymbol", 0, 0)
+end
+
+-- Name, the lines of its range and its children, which is all a tree is about.
+local function outline(list)
+  return vim.tbl_map(function(s)
+    return { s.name, s.range.start.line, s.range["end"].line, outline(s.children or {}) }
+  end, list)
+end
+
+T.test("document symbols nest headings by level", function()
+  local note = "# One\ntext\n### Deep\n## Two\n```\n# code\n```\n# Üü\n##\nend"
+  with_client({ ["a.md"] = note }, nil, function(client, buf)
+    T.eq(client.server_capabilities.documentSymbolProvider, true)
+    local result = symbols(client, buf)
+    T.eq(outline(result), {
+      { "One", 0, 6, { { "Deep", 2, 2, {} }, { "Two", 3, 6, {} } } },
+      { "Üü", 7, 9, { { "##", 8, 9, {} } } },
+    })
+    T.eq(result[2].selectionRange, { start = { line = 7, character = 0 }, ["end"] = { line = 7, character = 6 } })
+    T.eq(result[2].range["end"], { line = 9, character = 3 })
+  end)
+end)
+
+T.test("document symbols without headings are empty, also without an index", function()
+  local root = T.vault({ ["a.md"] = "plain" })
+  local buf = open(root .. "/a.md")
+  local client = attach(buf, nil, root)
+  T.eq(symbols(client, buf), {})
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "# H" })
+  T.eq(outline(symbols(client, buf)), { { "H", 0, 0, {} } })
+  stop(client)
+  vim.api.nvim_buf_delete(buf, { force = true })
+end)
+
+local function hints(buf)
+  local out = {}
+  for _, d in ipairs(vim.diagnostic.get(buf)) do
+    out[#out + 1] = { d.lnum, d.col, d.end_col, d.severity, d.message }
+  end
+  table.sort(out, function(a, b)
+    return a[1] < b[1] or (a[1] == b[1] and a[2] < b[2])
+  end)
+  return out
+end
+
+local function wait_hints(buf, expected)
+  vim.wait(2000, function()
+    return vim.deep_equal(hints(buf), expected)
+  end, 10)
+  T.eq(hints(buf), expected)
+end
+
+local HINT = vim.diagnostic.severity.HINT
+
+T.test("broken links get a hint on open, links with a scheme do not", function()
+  local note = "é [[nope]] [[b]] [[b#gone]]\n![[no.png]] [x](gone.md) [w](https://a.example) [m](mailto:a@b.example)\n"
+    .. "`[[code]]` [[Note: draft]]"
+  with_client({ ["a.md"] = note, ["b.md"] = "x" }, nil, function(_, buf)
+    wait_hints(buf, {
+      { 0, 3, 11, HINT, "Unresolved link" },
+      { 1, 0, 11, HINT, "Unresolved link" },
+      { 1, 12, 24, HINT, "Unresolved link" },
+      { 2, 11, 26, HINT, "Unresolved link" },
+    })
+  end)
+end)
+
+T.test("an ambiguous link gets a hint that lists the other targets", function()
+  local files = { ["a.md"] = "[[n]]", ["r/n.md"] = "x", ["s/nn/n.md"] = "x", ["t/uuu/n.md"] = "x" }
+  with_client(files, nil, function(_, buf)
+    wait_hints(buf, { { 0, 0, 5, HINT, "Ambiguous link, also matches: s/nn/n.md, t/uuu/n.md" } })
+  end)
+end)
+
+T.test("a change republishes, and a hint goes once the note is indexed", function()
+  with_client({ ["a.md"] = "plain" }, nil, function(_, buf, _, ix)
+    vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "[[later]]" })
+    wait_hints(buf, { { 0, 0, 9, HINT, "Unresolved link" } })
+    ix:set("later.md", { "x" })
+    vim.api.nvim_buf_set_lines(buf, -1, -1, false, { "more" })
+    wait_hints(buf, {})
+  end)
+end)
+
+T.test("no hints until the index is ready, then they appear without an edit", function()
+  local root = T.vault({ ["a.md"] = "[[nope]]" })
+  local ix = build(root, "obsidian")
+  ix.ready = false
+  local buf = open(root .. "/a.md")
+  local client = attach(buf, ix, root)
+  vim.wait(500)
+  T.eq(hints(buf), {})
+  ix.ready = true
+  wait_hints(buf, { { 0, 0, 8, HINT, "Unresolved link" } })
+  stop(client)
+  vim.api.nvim_buf_delete(buf, { force = true })
+end)
+
+T.test("hover cuts long lines at a character boundary", function()
+  local long = "x" .. string.rep("é", 300)
+  local files = { ["a.md"] = "[[b]]", ["b.md"] = long .. "\n" .. string.rep("y", 500) .. "\nshort" }
+  with_client(files, nil, function(client, buf, root)
+    local expected = "x" .. string.rep("é", 249) .. "\n" .. string.rep("y", 500) .. "\nshort"
+    T.eq(hover(client, buf, 0, 2).value, expected)
+    local target = vim.fn.bufadd(root .. "/b.md")
+    vim.fn.bufload(target)
+    T.eq(hover(client, buf, 0, 2).value, expected)
+    vim.api.nvim_buf_delete(target, { force = true })
+  end)
+end)
