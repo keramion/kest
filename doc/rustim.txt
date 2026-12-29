@@ -32,7 +32,27 @@ Full documentation lives in `USERGUIDE.md` in your rustim config directory.
     cargo run/test, or DAP launch).
 
 ==============================================================================
-3. Environment variables                                     *rustim-env*
+3. Markdown notes                                           *rustim-notes*
+
+Markdown files are linked, checked and rendered in place, as Obsidian or as
+GitHub Markdown. A vault is the nearest parent folder with `.obsidian`,
+`.git`, `.jj` or `.github`; `RUSTIM_NOTES_VAULT` or
+`vim.g.rustim_notes.vault` names one to use from anywhere.
+
+:Notes [command]                                                   *:Notes*
+    Commands: switcher (default), new, daily [offset], search, backlinks,
+    tags, properties, rename, template, checkbox, render, flavor [name],
+    refresh.
+
+Keys: <leader>no open, nn new, nd daily, ns search; in Markdown buffers
+nb backlinks, nt tags, nr rename, ni template, nx checkbox, nv rendering,
+nf flavor, and gd, K, gx on links.
+
+Turn everything off with `vim.g.rustim_notes = false` before setup.
+See USERGUIDE.md section 10c.
+
+==============================================================================
+4. Environment variables                                     *rustim-env*
 
 rustim accepts `RUSTIM_*` environment variables and falls back to the
 corresponding `NVIM_*` variable when the `RUSTIM_*` variable is unset. If both
@@ -43,5 +63,6 @@ clears env roots even if `NVIM_TRUSTED_ROOTS` is set).
   RUSTIM_NERD_FONT      (fallback: NVIM_NERD_FONT)      1 / 0
   RUSTIM_CLIPBOARD      (fallback: NVIM_CLIPBOARD)      osc52 / system
   RUSTIM_TRUSTED_ROOTS  (fallback: NVIM_TRUSTED_ROOTS)  colon-separated roots
+  RUSTIM_NOTES_VAULT    (no fallback)                   folder of notes
 
  vim:tw=78:ts=8:ft=help:norl:

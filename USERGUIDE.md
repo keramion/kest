@@ -77,6 +77,9 @@ Leader = `Space`. Local leader = `\` (no mappings use it).
 | Multi-buffer | `Space s r` | Search & replace in the workspace (grug-far; on a selection: within it) |
 | | `Space s w` / `Space s f` | Search & replace word under cursor / in current file |
 | | `Space x q` / `Space x l` | Toggle quickfix / location list (quicker.nvim, editable) |
+| Notes | `Space n o` / `Space n n` / `Space n d` / `Space n s` | Open note / new note / daily note / search notes (everywhere; see [§10c](#10c-markdown-notes)) |
+| | `Space n b` / `Space n t` / `Space n r` | Backlinks / tags / rename note, heading or link target (Markdown buffers) |
+| | `Space n i` / `Space n x` / `Space n v` / `Space n f` | Insert template / toggle checkbox / toggle rendering / switch flavor (Markdown buffers) |
 | jj (trusted repos) | `Space j s` / `Space j l` / `Space j d` | `jj status` / `jj log` / `jj diff` |
 | | `Space j j` | lazyjj or jjui in a float (if installed) |
 | Remote SSH | `Space R e` / `:RemoteEdit` | Remote edit popup: pick a recent remote file or saved host, or type `user@host[:port]:/path` (`<C-l>` prefill, `<C-d>` remove, `<C-/>` all keys) |
@@ -350,7 +353,46 @@ Zed-style editing of many files at once:
 Works in a **trusted** repository that has a `.jj` folder (jj's repo config can name programs that jj runs, so untrusted repos are refused):
 `:JjStatus`, `:JjLog [revset]`, `:JjDiff [rev]`, `:Jj <any subcommand>`, `:JjTui` (lazyjj or jjui in a floating terminal). The statusline shows the current change id, bookmarks, and `!` on conflicts. gitsigns keeps working in colocated (`jj git init --colocate`) repos.
 
-## 10c. Other systems & terminals
+## 10c. Markdown notes
+
+Markdown files get Obsidian-like abilities, written in Lua and built in: no extra plugin, nothing to install, no `:Trust` needed (nothing from a folder of notes is ever run).
+
+**Which files belong together (the vault).** rustim walks up from the note: a folder with `.obsidian` is an **Obsidian** vault, one with `.git`, `.jj` or `.github` is read as **GitHub** Markdown. A note with neither is rendered and checked on its own; its folder is not scanned. `$HOME`, `/` and the folders above `$HOME` are never indexed. To reach one vault from anywhere, set `RUSTIM_NOTES_VAULT=~/notes` or `vim.g.rustim_notes = { vault = "~/notes" }`.
+
+| Flavor | Reads | Links resolve |
+|---|---|---|
+| Obsidian | `[[note]]`, `![[embed]]`, `#tags`, `==marks==`, `%% comments %%`, `^block` ids, all callouts | By note name or alias anywhere in the vault; same folder wins, then the shortest path |
+| GitHub | Markdown links, tasks, tables, the five alerts (`> [!NOTE]` ...) | Relative to the file; a leading `/` means the repository root; `#anchors` as GitHub builds them |
+
+**Live preview.** Syntax is hidden and headings, checkboxes, callouts, tables and rules are drawn in place. The line under the cursor (and a selection) shows the source. The file is never changed by this. `Space n v` turns it off; it is off above 20,000 lines.
+
+| Key | `:Notes ...` | Action |
+|---|---|---|
+| `Space n o` | `switcher` | Open a note |
+| `Space n n` | `new` | New note (`folder/name` creates the folder) |
+| `Space n d` | `daily [offset]` | Today's note; `:Notes daily -1` is yesterday's |
+| `Space n s` | `search` | Search the text of the vault (needs `rg`) |
+| `Space n b` | `backlinks` | Notes that link here |
+| `Space n t` | `tags` | Tags and the notes that carry them |
+| | `properties` | Frontmatter properties across the vault |
+| `Space n r` | `rename` | Rename, updating links (see below) |
+| `Space n i` | `template` | Insert a template (`{{title}}`, `{{date}}`, `{{time}}`, `{{date:FORMAT}}`) |
+| `Space n x` | `checkbox` | `- [ ]` and `- [x]` |
+| `Space n v` | `render` | Toggle live preview |
+| `Space n f` | `flavor [gfm\|obsidian]` | Switch how this vault is read |
+| | `refresh` | Re-read the vault (also happens when rustim regains focus) |
+
+In a note, `gd` follows a link, `K` previews it, `gx` opens a web or mail address after showing it in full, `Space f r` lists references and `Space f s` the headings. Typing `[[`, `#` or a link path completes. A broken link gets a hint; `Space c a` on it creates the note.
+
+**Rename.** On a link, `Space n r` renames its target; on a heading, the heading; otherwise this note. You see every change first and confirm it. Save your notes before: a rename never writes over unsaved text. Files that are not open are changed on disk, so `u` cannot take that back; keep the vault under version control.
+
+**Daily notes and templates** follow the vault's Obsidian settings (`.obsidian/daily-notes.json` and `templates.json`: folder, date format, template). Without them, the daily note is `YYYY-MM-DD.md` at the top of the vault and there are no templates. An existing note is never overwritten.
+
+**Limits.** 20,000 files per vault and 2 MiB per note; folders named `.git`, `.jj`, `.obsidian`, `.trash`, `node_modules` and `target` are skipped. The parser covers everyday Markdown, not all of CommonMark: indented code blocks count as text (a rename also rewrites links there), and emoji codes such as `:smile:` stay as typed. Files opened over SSH are only rendered.
+
+**Turn it off** with `vim.g.rustim_notes = false`, set in `init.lua` above the notes setup line.
+
+## 10d. Other systems & terminals
 
 The same config runs on Linux (WSL included) and macOS, in any terminal, over SSH and in tmux. All differences live in `lua/config/platform.lua`. Native Windows is on the [roadmap](docs/ROADMAP.md): the Windows rows below describe code that exists but is not tested or supported yet.
 
@@ -382,6 +424,7 @@ tmux: add `set -g set-clipboard on` and `set -as terminal-features ',*:RGB'` to 
 | jj | trusted repos only | Repo config can name programs (signing, diff tools) |
 | LuaRocks | disabled | Smaller supply-chain surface |
 | blink.cmp | built locally | No downloaded binaries |
+| Notes | nothing in a vault runs; addresses open only after a prompt; no index on disk | Notes from others are data |
 
 ---
 
@@ -411,6 +454,7 @@ tmux: add `set -g set-clipboard on` and `set -as terminal-features ',*:RGB'` to 
     │   ├── lock_sync.lua  after an upgrade: plugins back to the shipped lazy-lock.json
     │   └── ui_select.lua  vim.ui.select via Telescope
     ├── rustim/health.lua  :checkhealth rustim
+    ├── rustim/notes/      Markdown notes: index, links, live preview, rename
     └── plugins/           one file per area (ui, treesitter, telescope,
                            completion, lsp, mason, rust, dap, format,
                            test, multibuffer, autopairs)
