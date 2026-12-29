@@ -1007,7 +1007,7 @@ T.test("apply refuses symlinks as source, edited target, or destination parent",
   assert(vim.uv.fs_lstat(root3 .. "/old.md") ~= nil)
 end)
 
-T.test("apply handles EXDEV fallback via copyfile excl + unlink and aborts edits on move failure", function()
+T.test("apply copies where hard links fail and aborts edits when the move fails", function()
   local files = {
     ["old.md"] = "# Old\n",
     ["ref.md"] = "See [[old]].\n",
@@ -1022,8 +1022,10 @@ T.test("apply handles EXDEV fallback via copyfile excl + unlink and aborts edits
 
   -- First verify move failure aborts all edits.
   uv.fs_link = function() return nil, "EPERM: operation not permitted", "EPERM" end
+  uv.fs_copyfile = function() return nil, "ENOSPC: no space left on device", "ENOSPC" end
   local fail_ok, fail_res = pcall(rename.apply, ix, plan)
   uv.fs_link = orig_link
+  uv.fs_copyfile = orig_copy
   assert(fail_ok, fail_res)
   T.eq(fail_res.done, {})
   assert(has_failed_for(fail_res, "old.md"), "expected move failure: " .. vim.inspect(fail_res))
@@ -1031,8 +1033,8 @@ T.test("apply handles EXDEV fallback via copyfile excl + unlink and aborts edits
   T.eq(uv.fs_lstat(root .. "/new.md"), nil)
   T.eq(read_file(root .. "/ref.md"), "See [[old]].\n")
 
-  -- Now simulate EXDEV and verify copyfile uses excl=true and edits succeed.
-  uv.fs_link = function() return nil, "EXDEV: invalid cross-device link", "EXDEV" end
+  -- A filesystem without hard links reports EPERM; the exclusive copy takes over.
+  uv.fs_link = function() return nil, "EPERM: operation not permitted", "EPERM" end
   uv.fs_copyfile = function(src, dst, flags)
     copy_called = true
     excl_seen = type(flags) == "table" and flags.excl == true
