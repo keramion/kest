@@ -332,3 +332,168 @@ T.test("document follows the profile", function()
   T.eq(d.headings[1].text, "tada [[w]] #t ^b")
   T.eq({ d.links, d.tags, d.blocks }, { {}, {}, {} })
 end)
+
+local function framed(body)
+  local src = { "---" }
+  vim.list_extend(src, body)
+  src[#src + 1] = "---"
+  return src
+end
+
+local function front(body)
+  return doc(framed(body))
+end
+
+-- The text each recorded range covers, so that columns are checked against the source.
+local function covered(src, tags)
+  return vim.tbl_map(function(t)
+    return src[t.line + 1]:sub(t.col + 1, t.end_col)
+  end, tags)
+end
+
+T.test("props: scalars with and without quotes", function()
+  local d = front({
+    "title: My note",
+    'a: "x # y: z"',
+    "b: 'it''s'",
+    'c: "say \\"hi\\" \\\\ there"',
+    "with space: 1   # comment",
+    "url: http://a.test/#top",
+    "issue: Issue #12",
+    "empty:",
+    '"quoted key": v',
+  })
+  T.eq(d.props, {
+    title = "My note", a = "x # y: z", b = "it's", c = 'say "hi" \\ there', ["with space"] = "1",
+    url = "http://a.test/#top", issue = "Issue #12", empty = "", ["quoted key"] = "v",
+  })
+end)
+
+T.test("props: flow and block lists", function()
+  local d = front({
+    "a: [x, 'y, z', \"w]\"] # c",
+    "b: []",
+    "c:",
+    "  - one",
+    "  # comment",
+    "",
+    '  - "two"',
+    "d:",
+    "- three",
+    "- ",
+    "e: # comment",
+    "  - four",
+  })
+  T.eq(d.props, {
+    a = { "x", "y, z", "w]" }, b = {}, c = { "one", "two" }, d = { "three" }, e = { "four" },
+  })
+end)
+
+T.test("props: anything else stays the raw string", function()
+  local d = front({
+    "map:",
+    "  k: v",
+    "  l: w",
+    "",
+    "block: |",
+    "  one",
+    "",
+    "  # two",
+    "folded: >- ",
+    "  x",
+    "flow: {a: 1}",
+    "nested: [[a], b]",
+    "maps:",
+    "  - k: v",
+    "    l: w",
+    "long: one",
+    "  two",
+  })
+  T.eq(d.props, {
+    map = "  k: v\n  l: w",
+    block = "|\n  one\n\n  # two",
+    folded = ">-\n  x",
+    flow = "{a: 1}",
+    nested = "[[a], b]",
+    maps = "  - k: v\n    l: w",
+    long = "one\n  two",
+  })
+end)
+
+T.test("props: tags in every form, with columns", function()
+  for _, case in ipairs({
+    { { "tags: a, b" }, { "a", "b" }, { "a", "b" } },
+    { { "tags: a" }, { "a" }, { "a" } },
+    { { "tags: #a, #b/c" }, { "a", "b/c" }, { "#a", "#b/c" } },
+    { { 'tags: "#a, b" # c' }, { "a", "b" }, { "#a", "b" } },
+    { { "tags: [a, '#b', \"c\"]" }, { "a", "b", "c" }, { "a", "#b", "c" } },
+    { { "tags:", "  - a", '  - "#ü"' }, { "a", "ü" }, { "a", "#ü" } },
+    { { "tag: a", "tags: [b]" }, { "a", "b" }, { "a", "b" } },
+  }) do
+    local body, names, texts = case[1], case[2], case[3]
+    local d = front(body)
+    local msg = table.concat(body, " / ")
+    T.eq(d.props, { tags = names }, msg)
+    T.eq(each(d.tags, "name"), names, msg)
+    T.eq(covered(framed(body), d.tags), texts, msg)
+  end
+end)
+
+T.test("props: aliases are lists and keep their commas", function()
+  T.eq(front({ "aliases: One, two" }).props, { aliases = { "One, two" } })
+  T.eq(front({ "alias: 'A b'", "aliases:", "  - c" }).props, { aliases = { "A b", "c" } })
+  T.eq(front({ "aliases: [x, y]" }).props, { aliases = { "x", "y" } })
+end)
+
+T.test("props: tags and aliases are lists even without usable values", function()
+  for _, value in ipairs({ "", " ~", " null", " []", " {a: 1}", " |", " [a, b" }) do
+    local d = front({ "tags:" .. value, "aliases:" .. value })
+    T.eq({ d.props, d.tags }, { { tags = {}, aliases = {} }, {} }, value)
+  end
+  T.eq(front({ "tags:", "  - a: 1", "  - ok" }).props, { tags = { "ok" } })
+end)
+
+T.test("props: body tags follow frontmatter tags", function()
+  local d = doc({ "---", "tags: a", "---", "#b" })
+  T.eq(d.tags, { { name = "a", line = 1, col = 6, end_col = 7 }, { name = "b", line = 3, col = 0, end_col = 2 } })
+end)
+
+T.test("props: only from closed frontmatter", function()
+  T.eq(doc({ "---", "a: 1" }).props, {})
+  T.eq(doc({ "", "---", "a: 1", "---" }).props, {})
+end)
+
+T.test("props: malformed yaml never raises", function()
+  local d = front({
+    ": no key", "just text", "  orphan: 1", "- stray", 'a: "open', "b: [x, 'y]", "c: ]", "d:e",
+    "f: 'x' y", "g: [,]", "h: [a] b", "\t", "i: *",
+  })
+  T.eq(d.props, { a = '"open', b = "[x, 'y]", c = "]", f = "'x' y", g = "[,]", h = "[a] b", i = "*" })
+  local pool = { "---", "a:", " - ", "tags: [", '"', "'", "]", "[", ",", "#", ":", "  ", "|", "\\", "-" }
+  math.randomseed(1)
+  for _ = 1, 3000 do
+    local body = {}
+    for i = 1, math.random(0, 6) do
+      local parts = {}
+      for p = 1, math.random(0, 5) do
+        parts[p] = pool[math.random(#pool)]
+      end
+      body[i] = table.concat(parts)
+    end
+    front(body)
+  end
+end)
+
+T.test("props: long blank runs stay fast", function()
+  local gap = string.rep(" ", 200000)
+  local start = vim.uv.hrtime()
+  front({ "a: x" .. gap .. "y", "tags: [p" .. gap .. "q]", "b:", "  - c" .. gap .. "d" })
+  T.eq(vim.uv.hrtime() - start < 1e9, true)
+end)
+
+T.test("props: input through text.lines with CRLF and BOM", function()
+  local lines = require("rustim.notes.text").lines('\239\187\191---\r\ntitle: "x"\r\ntags:\r\n  - a\r\n---\r\n#b\r\n')
+  local d = doc(lines)
+  T.eq(d.props, { title = "x", tags = { "a" } })
+  T.eq(each(d.tags, "name"), { "a", "b" })
+end)
