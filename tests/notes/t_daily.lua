@@ -478,3 +478,48 @@ T.test("daily offset across a DST change opens the right date", function()
   assert(ok, path)
   T.eq(vim.fs.basename(path), "2026-12-12.md")
 end)
+
+T.test("daily and template never use a configured vault that is HOME", function()
+  local daily = require("rustim.notes.daily")
+  with_clean_env(function(notes)
+    local home = T.vault({
+      [".obsidian/templates.json"] = vim.json.encode({ folder = "tpl" }),
+      ["tpl/note.md"] = "from-home\n",
+    })
+    local other = T.vault({})
+    local old_home = vim.env.HOME
+    vim.env.HOME = home
+    vim.env.RUSTIM_NOTES_VAULT = home
+    local listed = false
+    vim.ui.select = function() listed = true end
+    local ok, err = pcall(function()
+      local path = daily.open({ root = other }, 0)
+      T.eq(path, other .. "/" .. expected_date(0) .. ".md", "falls back to the detected vault")
+      daily.insert_template({ root = other, buf = make_buf({ "" }) })
+
+      -- Without a fallback, and with HOME itself as the detected root, both refuse.
+      local count = #notes
+      T.eq(daily.open({}, 1), nil)
+      T.eq(daily.open({ root = home }, 1), nil)
+      daily.insert_template({ root = home, buf = make_buf({ "" }) })
+      T.eq(#notes, count + 3, "each refusal is reported")
+    end)
+    vim.env.HOME = old_home
+    assert(ok, err)
+    T.eq(listed, false, "no template from HOME was offered")
+    T.eq(list_all(home), { ".obsidian/templates.json", "tpl/note.md" })
+  end)
+end)
+
+-- .github is writable for renames, but a vault setting must not steer daily notes into it.
+T.test("open refuses a date format that leads into a hidden folder", function()
+  local daily = require("rustim.notes.daily")
+  with_clean_env(function(notes)
+    local root = T.vault({
+      [".obsidian/daily-notes.json"] = vim.json.encode({ format = "[.github/pwn]" }),
+    })
+    T.eq(daily.open({ root = root }, 0), nil)
+    T.eq(#notes > 0, true)
+    T.eq(list_all(root), { ".obsidian/daily-notes.json" })
+  end)
+end)

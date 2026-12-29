@@ -40,6 +40,9 @@ local function resolve_root(ctx)
   if not real_root then
     return nil, "vault root does not exist: " .. root
   end
+  if vault.excluded_root(real_root) then
+    return nil, "this folder is never used as a vault: " .. root
+  end
   return root, real_root
 end
 
@@ -148,6 +151,12 @@ function M.open(ctx, offset)
   end
 
   local rel = (folder and (folder .. "/") or "") .. formatted .. ".md"
+  -- Stricter than vault.writable: a vault setting must not place notes in `.github/`.
+  if has_dot_component(rel) then
+    local err = "daily note path cannot contain hidden components: " .. rel
+    notify(err, vim.log.levels.ERROR)
+    return nil, err
+  end
   local path, werr = vault.writable(root, rel)
   if not path then
     notify("cannot open daily note: " .. tostring(werr), vim.log.levels.ERROR)

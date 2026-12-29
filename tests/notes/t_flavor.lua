@@ -105,7 +105,7 @@ T.test("detect prefers .obsidian when combined with a gfm marker in the same fol
   T.eq(detect_pair(dir .. "/note.md"), { "obsidian", dir })
 end)
 
-T.test("detect resolves nested vault inside a git repo and git repo inside a vault", function()
+T.test("detect lets an enclosing vault win over a nearer repository marker", function()
   local repo = T.vault({
     ["README.md"] = "repo",
     ["vault/sub/note.md"] = "vault",
@@ -122,7 +122,26 @@ T.test("detect resolves nested vault inside a git repo and git repo inside a vau
   mkdir(outer .. "/.obsidian")
   mkdir(outer .. "/code/.git")
   T.eq(detect_pair(outer .. "/index.md"), { "obsidian", outer })
-  T.eq(detect_pair(outer .. "/code/README.md"), { "gfm", outer .. "/code" })
+  -- Treating the repository as its own root would leave the vault's links out of a rename.
+  T.eq(detect_pair(outer .. "/code/README.md"), { "obsidian", outer })
+end)
+
+T.test("detect counts .obsidian, .jj, and .github only as folders", function()
+  local dir = T.vault({ [".obsidian"] = "", [".jj"] = "", [".github"] = "", ["a.md"] = "x" })
+  T.eq(detect_pair(dir .. "/a.md"), { "gfm", nil })
+
+  local outer = T.vault({ [".obsidian"] = "", ["repo/.git"] = "gitdir: x\n", ["repo/a.md"] = "x" })
+  T.eq(detect_pair(outer .. "/repo/a.md"), { "gfm", outer .. "/repo" })
+end)
+
+T.test("detect ignores a vault marker in a folder above HOME", function()
+  local base = T.vault({ ["user/x"] = "", ["other/repo/a.md"] = "x", ["other/plain/a.md"] = "x" })
+  mkdir(base .. "/.obsidian")
+  mkdir(base .. "/other/repo/.git")
+  with_home(base .. "/user", function()
+    T.eq(detect_pair(base .. "/other/repo/a.md"), { "gfm", base .. "/other/repo" })
+    T.eq(detect_pair(base .. "/other/plain/a.md"), { "gfm", nil })
+  end)
 end)
 
 T.test("detect never accepts HOME even when a marker sits in it", function()

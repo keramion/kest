@@ -16,6 +16,12 @@ local function sanitize_url(url)
     return nil, "URL contains control characters or spaces"
   end
 
+  -- Bidirectional controls (U+200E, U+200F, U+202A..U+202E, U+2066..U+2069)
+  -- reorder the text on screen, so the prompt would show another address.
+  if url:find("\226\128[\142\143\170-\174]") or url:find("\226\129[\166-\169]") then
+    return nil, "URL contains bidirectional control characters"
+  end
+
   local scheme = url:match("^(%a[%w+.%-]*):")
   if not scheme then
     return nil, "missing URL scheme"
@@ -84,7 +90,8 @@ end
 --- leaves non-item lines, non-text blocks, and custom task states unchanged.
 ---@param buf integer
 ---@param row integer 0-based line index
-function M.toggle_task(buf, row)
+---@param profile? table flavor profile; detected from the buffer's folder when nil
+function M.toggle_task(buf, row, profile)
   if buf == nil then
     buf = 0
   end
@@ -108,7 +115,7 @@ function M.toggle_task(buf, row)
   local line = src[row + 1]
 
   -- Parse the whole buffer so frontmatter, fences, and multi-line comments match the note.
-  local entry = parse.lines(src, buffer_profile(buf))[row + 1]
+  local entry = parse.lines(src, profile or buffer_profile(buf))[row + 1]
   if not entry or entry.ctx ~= "text" or entry.kind ~= "item" then
     return
   end

@@ -801,3 +801,46 @@ T.test("a vault folder named $HOME is detected literally", function()
   local root = T.vault({ ["$HOME/.obsidian/app.json"] = "{}", ["$HOME/a.md"] = "" })
   T.eq(vault.root_for(root .. "/$HOME/a.md"), { root = root .. "/$HOME", flavor = "obsidian" })
 end)
+
+T.test("configured treats a vault that must never be indexed as not configured", function()
+  local base = T.vault({ ["user/a.md"] = "", ["links/keep"] = "" })
+  local home = base .. "/user"
+  symlink(home, base .. "/links/home")
+  symlink("/", base .. "/links/fsroot")
+
+  with_home(home, function()
+    for _, target in ipairs({ home, base, "/", base .. "/links/home", base .. "/links/fsroot" }) do
+      with_cfg({ vault = target }, nil, function()
+        T.eq(vault.configured(), { enabled = true, vault = nil }, target)
+      end)
+      with_cfg(nil, target, function()
+        T.eq(vault.configured(), { enabled = true, vault = nil }, "env " .. target)
+      end)
+    end
+  end)
+end)
+
+T.test("writable allows markdown below a top-level .github folder only", function()
+  local root = T.vault({ [".github/a.md"] = "x", [".obsidian/c.md"] = "cfg" })
+  T.eq(vault.writable(root, ".github/a.md"), root .. "/.github/a.md")
+  T.eq(vault.writable(root, ".github/ISSUE_TEMPLATE/bug.md"), root .. "/.github/ISSUE_TEMPLATE/bug.md")
+
+  symlink(root .. "/.obsidian/c.md", root .. "/.github/sneaky.md")
+  for _, rel in ipairs({
+    "sub/.github/a.md",
+    ".github/.hidden/a.md",
+    ".github/.a.md",
+    ".github/workflow.yml",
+    ".github.md",
+    ".githubx/a.md",
+    ".github/sneaky.md",
+  }) do
+    T.eq(vault.writable(root, rel), nil, "expected nil for " .. rel)
+  end
+end)
+
+-- Renaming inside a repository nested in a vault must see the vault's own links.
+T.test("root_for keeps a repository nested in a vault under the vault root", function()
+  local root = T.vault({ [".obsidian/app.json"] = "{}", ["project/.git/HEAD"] = "x", ["project/b.md"] = "b" })
+  T.eq(vault.root_for(root .. "/project/b.md"), { root = root, flavor = "obsidian" })
+end)

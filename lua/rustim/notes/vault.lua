@@ -155,6 +155,12 @@ local function has_dot_component(rel)
   return false
 end
 
+-- GitHub keeps community documents in a top-level `.github/`, and a rename has
+-- to be able to update their links, so that one hidden folder may be written.
+local function is_hidden_target(rel)
+  return has_dot_component((rel:gsub("^%.github/", "")))
+end
+
 --- Return the resolved realpath of `path` if it stays inside `root`, else nil.
 --- Relative paths are resolved against `root`. Rejects "..", dangling symlinks,
 --- symlink loops, and anything resolving outside `root`.
@@ -167,7 +173,8 @@ end
 
 --- Validate a vault-relative write target and return its resolved realpath.
 --- Requires a safe relative name, a `.md` extension, no dot-prefixed component
---- below `root` (checked both before and after symlink resolution), and `inside`.
+--- below `root` except a top-level `.github/` (checked both before and after
+--- symlink resolution), and `inside`.
 ---@param root string
 ---@param rel string
 ---@return string|nil, string|nil
@@ -177,7 +184,7 @@ function M.writable(root, rel)
   end
   local clean, err = fsops.validate_name(rel)
   if not clean then return nil, err end
-  if has_dot_component(clean) then
+  if is_hidden_target(clean) then
     return nil, "hidden paths are not writable"
   end
   if clean:sub(-3) ~= ".md" then
@@ -196,7 +203,7 @@ function M.writable(root, rel)
   -- Re-check the resolved relative path so symlinks cannot redirect writes into
   -- hidden directories (e.g. .obsidian) or non-Markdown files.
   local resolved_rel = resolved:sub(#prefix + 1)
-  if has_dot_component(resolved_rel) then
+  if is_hidden_target(resolved_rel) then
     return nil, "hidden paths are not writable"
   end
   if resolved_rel:sub(-3) ~= ".md" then
@@ -519,6 +526,10 @@ function M.configured()
     local expanded = vim.fs.normalize(candidate)
     if expanded ~= "" and not expanded:find("[%z\n]") and vim.fn.isdirectory(expanded) == 1 then
       vault = real_root_of(expanded)
+      -- Dropped here so that no caller has to remember to check the setting.
+      if vault and M.excluded_root(vault) then
+        vault = nil
+      end
     end
   end
   return { enabled = true, vault = vault }

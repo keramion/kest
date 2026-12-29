@@ -302,3 +302,43 @@ T.test("toggle_task checks an empty task on a CRLF line", function()
   vim.api.nvim_buf_delete(buf, { force = true })
   T.eq(line, "- [x]\r")
 end)
+
+-- Bidirectional controls reorder what the prompt shows, disguising the address.
+T.test("open_url refuses Unicode bidirectional controls", function()
+  local actions = require("rustim.notes.actions")
+  local codes = { 0x200E, 0x200F, 0x2066, 0x2067, 0x2068, 0x2069 }
+  for code = 0x202A, 0x202E do
+    codes[#codes + 1] = code
+  end
+  for _, code in ipairs(codes) do
+    local mark = vim.fn.nr2char(code, true)
+    for _, url in ipairs({
+      "https://example.invalid/" .. mark .. "moc.efas",
+      "mailto:user@example.com?subject=" .. mark,
+    }) do
+      with_ui_stubs("y", function(state)
+        local ok, err = actions.open_url(url)
+        T.eq(ok, false, ("U+%04X"):format(code))
+        T.eq(type(err), "string")
+        T.eq(#state.prompts, 0)
+        T.eq(#state.opened, 0)
+      end)
+    end
+  end
+  -- A dash shares the lead bytes and stays allowed.
+  with_ui_stubs("y", function()
+    T.eq(actions.open_url("https://example.com/a\226\128\147b"), true)
+  end)
+end)
+
+-- The flavor chosen for a buffer can differ from the one its folder implies.
+T.test("toggle_task uses the given profile", function()
+  local actions = require("rustim.notes.actions")
+  local flavor = require("rustim.notes.flavor")
+  local buf = make_buf({ "%%", "- [ ] task" })
+  actions.toggle_task(buf, 1, flavor.profiles.obsidian)
+  T.eq(get_lines(buf), { "%%", "- [ ] task" })
+  actions.toggle_task(buf, 1, flavor.profiles.gfm)
+  T.eq(get_lines(buf), { "%%", "- [x] task" })
+  vim.api.nvim_buf_delete(buf, { force = true })
+end)
