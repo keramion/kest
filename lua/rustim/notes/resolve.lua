@@ -278,4 +278,41 @@ function M.link(ix, from_rel, span)
   return nil
 end
 
+--- Find every link in `ix.docs` that resolves to `rel`, sorted by rel, line, col.
+--- Computed on demand so edits to the index never leave stale backlinks behind.
+---@param ix table
+---@param rel string|nil
+---@return { rel: string, line: integer, col: integer, end_col: integer }[]
+function M.backlinks(ix, rel)
+  local out = {}
+  if not ix or type(rel) ~= "string" or rel == "" then
+    return out
+  end
+
+  for from_rel, doc in pairs(ix.docs) do
+    for _, span in ipairs(doc.links) do
+      local hit = M.link(ix, from_rel, span)
+      if hit and hit.rel == rel then
+        out[#out + 1] = {
+          rel = from_rel,
+          line = span.line,
+          col = span.s,
+          end_col = span.e,
+        }
+      end
+    end
+  end
+
+  table.sort(out, function(a, b)
+    if a.rel ~= b.rel then
+      return a.rel < b.rel
+    end
+    if a.line ~= b.line then
+      return a.line < b.line
+    end
+    return a.col < b.col
+  end)
+  return out
+end
+
 return M
