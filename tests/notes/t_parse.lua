@@ -61,14 +61,14 @@ end)
 T.test("frontmatter closed by --- or ...", function()
   for _, close in ipairs({ "---", "..." }) do
     local src = { "---", "a: 1", "# c", close, "---" }
-    T.eq(kinds(src), { "front", "front", "front", "front", "para" })
+    T.eq(kinds(src), { "front", "front", "front", "front", "hr" })
     T.eq(field("ctx", src), { "front", "front", "front", "front", "text" })
   end
 end)
 
 T.test("unclosed or late frontmatter is not front", function()
-  T.eq(kinds({ "---", "a: 1", "# h" }), { "para", "para", "heading" })
-  T.eq(kinds({ "", "---", "a", "---" }), { "blank", "para", "para", "para" })
+  T.eq(kinds({ "---", "a: 1", "# h" }), { "hr", "para", "heading" })
+  T.eq(kinds({ "", "---", "a", "---" }), { "blank", "hr", "para", "hr" })
 end)
 
 T.test("%% blocks span lines", function()
@@ -118,4 +118,134 @@ end)
 T.test("comment openers inside fences and frontmatter are ignored", function()
   T.eq(kinds({ "---", "a: '%%'", "---", "```", "<!--", "```", "# h" }),
     { "front", "front", "front", "fence", "code", "fence", "heading" })
+end)
+
+T.test("quote depth and text_col, at most three spaces before >", function()
+  local src = { "> a", ">b", "> > c", ">> d", "   > e", "    > f", ">" }
+  T.eq(field("quote", src), { 1, 1, 2, 2, 1, 0, 1 })
+  T.eq(field("text_col", src), { 2, 1, 4, 3, 5, 4, 1 })
+  T.eq(kinds(src), { "para", "para", "para", "para", "para", "para", "blank" })
+end)
+
+T.test("headings and comment blocks inside quotes", function()
+  local src = { "> # h", "> %%", "> # x", "> %%", "> # y" }
+  T.eq(kinds(src), { "heading", "comment", "comment", "comment", "heading" })
+  T.eq(field("text_col", src), { 2, 2, 2, 2, 2 })
+end)
+
+T.test("fences inside quotes", function()
+  local src = { "> ```lua", "> > x", "> ```", "> # h" }
+  T.eq(kinds(src), { "fence", "code", "fence", "heading" })
+  T.eq(field("quote", src), { 1, 1, 1, 1 })
+  T.eq(field("text_col", src), { 2, 2, 2, 2 })
+  T.eq(field("lang", src), { "lua" })
+end)
+
+T.test("leaving a quote ends its fence and comment", function()
+  T.eq(kinds({ "> ```", "> x", "# h" }), { "fence", "code", "heading" })
+  T.eq(kinds({ "> ```", "", "```", "# x" }), { "fence", "blank", "fence", "code" })
+  T.eq(kinds({ "> <!--", "# h" }), { "comment", "heading" })
+  T.eq(kinds({ "```", "> ```", "```" }), { "fence", "code", "fence" })
+end)
+
+T.test("bullet and ordered list items", function()
+  local src = { "- a", "  * b", "    + c", "1. d", "12) e", "-", "-a", "1.a", "1234567890. f" }
+  T.eq(kinds(src), { "item", "item", "item", "item", "item", "item", "para", "para", "para" })
+  T.eq(field("marker", src), { "-", "*", "+", "1.", "12)", "-" })
+  T.eq(field("indent", src), { 0, 2, 4, 0, 0, 0 })
+  T.eq(field("text_col", src), { 2, 4, 6, 3, 4, 1, 0, 0, 0 })
+end)
+
+T.test("task state is any single character", function()
+  local src = { "- [ ] a", "- [x] b", "1. [/] c", "- [ü]", "- [xx] d", "- [a](u)", "- [[n]]", "[x] e" }
+  T.eq(field("task", src), { " ", "x", "/", "ü" })
+  T.eq(kinds(src)[8], "para")
+end)
+
+T.test("text_col of a quoted task points at its box", function()
+  T.eq(parse.lines({ "> - [ ] x" }, gfm), {
+    { ctx = "text", kind = "item", quote = 1, text_col = 4, indent = 0, marker = "-", task = " " },
+  })
+end)
+
+T.test("callouts on the first line of a quote", function()
+  local src = { "> [!NOTE]", "> [!tip]", "", "> [!my type]- Title", "> > [!faq]+  T", "", "[!note]" }
+  T.eq(field("callout", src), {
+    [1] = { type = "note", title_col = 9 },
+    [4] = { type = "my type", fold = "-", title_col = 14 },
+    [5] = { type = "faq", fold = "+", title_col = 13 },
+  })
+end)
+
+T.test("gfm knows only the five github callouts", function()
+  for _, type in ipairs({ "note", "tip", "important", "warning", "caution" }) do
+    T.eq(field("callout", { "> [!" .. type .. "]" }, gfm)[1].type, type)
+  end
+  T.eq(field("callout", { "> [!faq]" }, gfm), {})
+end)
+
+T.test("not a callout", function()
+  T.eq(field("callout", { "> [!note](u)" }), {})
+  T.eq(field("callout", { "> ```", "> [!note]", "> ```" }), {})
+end)
+
+T.test("horizontal rules win over list items", function()
+  local src = { "", "---", "* * *", "___", "  - - -", "> ***", "--", "-*-", "    ---" }
+  T.eq(kinds(src), { "blank", "hr", "hr", "hr", "hr", "hr", "para", "para", "para" })
+end)
+
+T.test("footnote definitions", function()
+  local src = { "[^a]: x", "> [^long-1]:", "[^a] x", "[^]: x", "    [^a]: x" }
+  T.eq(kinds(src), { "footnote", "footnote", "para", "para", "para" })
+end)
+
+T.test("table with alignment and an escaped pipe", function()
+  local src = { "x", "| a | b\\|c | d | e |", "|:--|:-:|--:|---|", "| 1 | 2 |", "3", "", "4" }
+  local L = parse.lines(src, obsidian)
+  T.eq(kinds(src), { "para", "table", "table", "table", "table", "blank", "para" })
+  local align = { "left", "center", "right", "none" }
+  T.eq(L[2].table, {
+    first = 1, last = 5, row = "head", align = align,
+    cells = { { s = 1, e = 4 }, { s = 5, e = 11 }, { s = 12, e = 15 }, { s = 16, e = 19 } },
+  })
+  T.eq(L[3].table.row, "delim")
+  T.eq(L[4].table, {
+    first = 1, last = 5, row = "body", align = align, cells = { { s = 1, e = 4 }, { s = 5, e = 8 } },
+  })
+  T.eq(L[5].table.cells, { { s = 0, e = 1 } })
+end)
+
+T.test("tables without outer pipes, in quotes", function()
+  local src = { "> a | b", "> --|--", "> c | d", "e | f" }
+  local L = parse.lines(src, gfm)
+  T.eq(kinds(src, gfm), { "table", "table", "table", "para" })
+  T.eq(L[1].table.cells, { { s = 2, e = 4 }, { s = 5, e = 7 } })
+  T.eq({ L[1].table.first, L[1].table.last }, { 0, 3 })
+end)
+
+T.test("a block start ends a table", function()
+  for _, line in ipairs({ "# h", "- a", "> q", "```", "---", "[^a]: x", "    code" }) do
+    T.eq(kinds({ "|a|", "|-|", line })[3] ~= "table", true, line)
+  end
+end)
+
+T.test("pipe lines without a matching delimiter row are para", function()
+  T.eq(kinds({ "a | b", "c | d" }), { "para", "para" })
+  T.eq(kinds({ "| a | b |", "|---|" }), { "para", "para" })
+  T.eq(kinds({ "a", "---" }), { "para", "hr" })
+  T.eq(kinds({ "|a|", "> |-|" }), { "para", "para" })
+  T.eq(kinds({ "```", "|a|", "|-|", "```" }), { "fence", "code", "code", "fence" })
+end)
+
+T.test("a fence on a list item line or under it does not swallow the note", function()
+  local parse_lines = require("rustim.notes.parse").lines
+  local profile = require("rustim.notes.flavor").get("gfm")
+  local function kinds(src)
+    return vim.tbl_map(function(line)
+      return line.kind
+    end, parse_lines(src, profile))
+  end
+  T.eq(kinds({ "- ```sh", "  ls", "  ```", "after" }), { "fence", "code", "fence", "para" })
+  T.eq(kinds({ "- a", "    ```", "    x", "    ```", "after" }), { "item", "fence", "code", "fence", "para" })
+  T.eq(kinds({ "```", "    ```", "```", "after" }), { "fence", "code", "fence", "para" })
 end)
