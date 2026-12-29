@@ -262,8 +262,14 @@ handlers["textDocument/completion"] = function(ix, params)
     return {}
   end
   local row, col = params.position.line, params.position.character
-  local line = vim.api.nvim_buf_get_lines(buf, row, row + 1, false)[1]
-  return complete.items(ix, rel_of(ix.root, buf), line, row, col)
+  local lines = vim.api.nvim_buf_get_lines(buf, 0, row + 1, false)
+  -- `complete.items` sees one line, which cannot tell that it is inside a block.
+  -- Frontmatter stays in: its properties hold links and tags.
+  local ctx = parse.lines(lines, flavor.get(ix.flavor))[row + 1].ctx
+  if ctx ~= "text" and ctx ~= "front" then
+    return {}
+  end
+  return complete.items(ix, rel_of(ix.root, buf), lines[row + 1], row, col)
 end
 
 handlers["textDocument/codeAction"] = function(ix, params)

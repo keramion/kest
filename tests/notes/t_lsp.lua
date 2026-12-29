@@ -385,6 +385,14 @@ T.test("completion replies with the items for the unsaved line", function()
   end)
 end)
 
+T.test("completion stays quiet in fenced code but works in frontmatter", function()
+  with_client({ ["a.md"] = "plain", ["sub/beta.md"] = "x" }, nil, function(client, buf)
+    vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "---", 'up: "[[be', "---", "```", "[[be" })
+    T.eq(#request(client, buf, "textDocument/completion", 1, 9), 1)
+    T.eq(request(client, buf, "textDocument/completion", 4, 4), {})
+  end)
+end)
+
 local function create(client, buf, rel)
   return assert(client:request_sync("workspace/executeCommand", {
     command = "rustim_notes.createNote",
