@@ -16,8 +16,21 @@ for _, name in ipairs(EXCLUDED_DIRS) do
   EXCLUDED_DIR_SET[name] = true
 end
 
+-- An absolute POSIX path with no doubled or trailing slash and no name starting
+-- with a dot. Both normalizers below would return it unchanged, and they run
+-- several times per file while indexing.
+local function is_clean_posix(p)
+  if platform.is_win or p:sub(1, 1) ~= "/" then
+    return false
+  end
+  return p == "/" or (p:sub(-1) ~= "/" and not p:find("//", 1, true) and not p:find("/.", 1, true))
+end
+
 local function canon_real(p)
   if p == nil or p == "" then return nil end
+  if is_clean_posix(p) then
+    return p
+  end
   -- platform.canon delegates to vim.fs.normalize, which expands leading ~ even with expand_env = false.
   if p:sub(1, 1) ~= "~" then
     p = vim.fs.normalize(p, { win = platform.is_win, expand_env = false })
@@ -41,6 +54,9 @@ end
 ---@param p string
 ---@return string|nil
 local function normalize_literal(p)
+  if is_clean_posix(p) then
+    return p
+  end
   local s = platform.is_win and p:gsub("\\", "/") or p
   local prefix = ""
   if platform.is_win then

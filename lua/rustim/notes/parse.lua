@@ -6,12 +6,50 @@ local text = require("rustim.notes.text")
 
 local M = {}
 
-local function entry(ctx, kind, text_col)
+-- Bytes are compared in place, because taking substrings on every line of a
+-- vault dominated the indexing time.
+local TAB, SPACE, QUOTE, HASH, APOSTROPHE = ("\t \"#'"):byte(1, -1)
+local STAR, PLUS, DASH, DOT, LESS = ("*+-.<"):byte(1, -1)
+local GREATER, BRACKET, UNDERSCORE, BACKTICK = (">[_`"):byte(1, -1)
+local ZERO, NINE = ("09"):byte(1, -1)
+-- Tab to carriage return: the control characters `%s` counts as blank.
+local FIRST_CONTROL_SPACE, LAST_CONTROL_SPACE = ("\t\r"):byte(1, -1)
+
+local function entry(out, ctx, kind, text_col)
+  if out then
+    out.ctx = ctx
+    out.kind = kind
+    out.quote = 0
+    out.text_col = text_col
+    out.level = nil
+    out.indent = nil
+    out.marker = nil
+    out.task = nil
+    out.lang = nil
+    out.callout = nil
+    out.hidden_from = nil
+    out.table = nil
+    return out
+  end
   return { ctx = ctx, kind = kind, quote = 0, text_col = text_col }
 end
 
+-- 1-based byte index of the first character at or after `from` that is not a
+-- space or tab, or `#line + 1` if none exists. Scanning bytes directly avoids
+-- allocating a substring when checking past the start of a line.
+local function first_nonblank(line, from)
+  local len = #line
+  for i = from or 1, len do
+    local b = line:byte(i)
+    if b ~= SPACE and b ~= TAB then
+      return i
+    end
+  end
+  return len + 1
+end
+
 local function content_col(line)
-  return (line:find("[^ \t]") or #line + 1) - 1
+  return first_nonblank(line, 1) - 1
 end
 
 -- The column reached after the first `upto` bytes of `line`: a tab runs to the
@@ -19,7 +57,7 @@ end
 local function column(line, upto)
   local col = 0
   for i = 1, upto do
-    col = line:byte(i) == 9 and col + 4 - col % 4 or col + 1
+    col = line:byte(i) == TAB and col + 4 - col % 4 or col + 1
   end
   return col
 end
@@ -29,7 +67,7 @@ end
 -- gives only one of its columns to the marker.
 local function indentation(line, off, col)
   local base = column(line, off)
-  if off > 0 and line:byte(off) == 9 then
+  if off > 0 and line:byte(off) == TAB then
     base = column(line, off - 1) + 1
   end
   return column(line, off + col) - base
@@ -38,24 +76,54 @@ end
 -- From four columns on a line is indented code, which counts as plain text, so
 -- headings and fences may be indented by three spaces at most.
 local function block_start(line)
-  return line:match("^ ? ? ?()")
+  local i = 1
+  while i <= 3 and line:byte(i) == SPACE do
+    i = i + 1
+  end
+  return i
 end
 
-local function heading_level(line)
-  local hashes, after = line:match("^(#+)(.?)", block_start(line))
-  if hashes and #hashes <= 6 and (after == "" or after == " " or after == "\t") then
-    return #hashes
+local function heading_level(line, start)
+  local s = start or block_start(line)
+  if line:byte(s) ~= HASH then
+    return nil
   end
+  local i = s + 1
+  while i <= s + 6 and line:byte(i) == HASH do
+    i = i + 1
+  end
+  local level = i - s
+  if level <= 6 then
+    local after = line:byte(i)
+    if not after or after == SPACE or after == TAB then
+      return level
+    end
+  end
+end
+
+-- True if `line` is a frontmatter fence (`---`, or `...` when `allow_dots`).
+local function is_front_delim(line, allow_dots)
+  if #line < 3 then
+    return false
+  end
+  local b = line:byte(1)
+  if b ~= DASH and not (allow_dots and b == DOT) then
+    return false
+  end
+  if line:byte(2) ~= b or line:byte(3) ~= b then
+    return false
+  end
+  return first_nonblank(line, 4) > #line
 end
 
 -- Index of the line that ends the frontmatter. Without one, a leading `---` is
 -- only a rule and must not swallow the note.
 local function frontmatter_end(src)
-  if not (src[1] and src[1]:find("^%-%-%-[ \t]*$")) then
+  if not (src[1] and is_front_delim(src[1], false)) then
     return nil
   end
   for i = 2, #src do
-    if src[i]:find("^%-%-%-[ \t]*$") or src[i]:find("^%.%.%.[ \t]*$") then
+    if is_front_delim(src[i], true) then
       return i
     end
   end
@@ -67,8 +135,8 @@ end
 local function html_comments_end(line)
   local done = 0
   while true do
-    local from = content_col(line:sub(done + 1)) + done + 1
-    if line:sub(from, from + 3) ~= "<!--" then
+    local from = first_nonblank(line, done + 1)
+    if line:byte(from) ~= LESS or line:sub(from, from + 3) ~= "<!--" then
       return done
     end
     -- Searching from the dashes of the opener accepts `<!-->` as closed.
@@ -81,18 +149,23 @@ local function html_comments_end(line)
 end
 
 -- The delimiter that ends a comment block left open by `line`, or nil, and for
--- `%%` the byte column of its opener.
+-- `%%` the byte column of its opener. Also returns the byte offset after any
+-- leading closed HTML comments so callers do not rescan them.
 -- `%%` also opens after text: its closer looks like its opener, so missing one
 -- opener would invert every later block.
 local function opens_comment(line, profile)
   local rest = html_comments_end(line)
   if not rest then
-    return "-->"
+    return "-->", nil, 0
   end
-  local col = inline.open_percent(line:sub(rest + 1), profile)
+  if not (profile.comments and line:find("%%", rest + 1, true)) then
+    return nil, nil, rest
+  end
+  local col = inline.open_percent(rest == 0 and line or line:sub(rest + 1), profile)
   if col then
-    return "%%", rest + col
+    return "%%", rest + col, rest
   end
+  return nil, nil, rest
 end
 
 -- Strips at most `limit` quote markers. Returns how many there were and the
@@ -101,50 +174,87 @@ end
 local function quote_prefix(line, limit)
   local depth, pos = 0, 1
   while depth < limit do
-    local stop = line:match("^ ? ? ?>[ \t]?()", pos)
-    if not stop then
+    local b = line:byte(pos)
+    if b ~= GREATER and b ~= SPACE then
       break
     end
-    depth, pos = depth + 1, stop
+    local i = pos
+    while i < pos + 3 and line:byte(i) == SPACE do
+      i = i + 1
+    end
+    if line:byte(i) ~= GREATER then
+      break
+    end
+    i = i + 1
+    local sep = line:byte(i)
+    if sep == SPACE or sep == TAB then
+      i = i + 1
+    end
+    depth, pos = depth + 1, i
   end
   return depth, pos - 1
 end
 
-local function is_rule(line)
-  local rest = line:sub(block_start(line))
-  local char = rest:match("^[-*_]")
-  if not char then
+-- Scans bytes in place so non-rule lines (most lines in a note) do not allocate
+-- substrings via gsub/rep.
+local function is_rule(body, start)
+  local s = start or block_start(body)
+  local char = body:byte(s)
+  if char ~= DASH and char ~= STAR and char ~= UNDERSCORE then
     return false
   end
-  local marks = rest:gsub("[ \t]", "")
-  return #marks >= 3 and marks == char:rep(#marks)
+  local count = 1
+  for i = s + 1, #body do
+    local b = body:byte(i)
+    if b == char then
+      count = count + 1
+    elseif b ~= SPACE and b ~= TAB then
+      return false
+    end
+  end
+  return count >= 3
 end
 
 -- Returns the indent, the marker and the 0-based column of the item's content.
 -- Any indent counts, because nested items are often four or more columns in.
-local function list_item(line)
-  local indent, marker = line:match("^([ \t]*)([-*+])")
-  if not marker then
-    indent, marker = line:match("^([ \t]*)(%d+[.)])")
+local function list_item(line, col)
+  col = col or content_col(line)
+  local b = line:byte(col + 1)
+  if not b then
+    return nil
+  end
+  local marker
+  if b == DASH or b == STAR or b == PLUS then
+    marker = line:sub(col + 1, col + 1)
+  elseif b >= ZERO and b <= NINE then
+    marker = line:match("^%d+[.)]", col + 1)
     -- Nine digits is the CommonMark limit for an ordered marker.
     if not marker or #marker > 10 then
       return nil
     end
-  end
-  local after = #indent + #marker + 1
-  if not line:find("^[ \t]", after) and after <= #line then
+  else
     return nil
   end
-  return #indent, marker, after - 1 + content_col(line:sub(after))
+  local after = col + #marker + 1
+  local sep = line:byte(after)
+  if sep and sep ~= SPACE and sep ~= TAB then
+    return nil
+  end
+  return col, marker, first_nonblank(line, after) - 1
 end
 
 -- A fence opens at any indent and also behind a list marker, because code under
 -- a list item sits at the item's column. Missing one there would turn its closer
 -- into an opener and hide the rest of the note.
-local function opening_fence(line, off, in_list)
-  local body = line:sub(off + 1)
-  local _, _, content = list_item(body)
-  local col = content or content_col(body)
+local function opening_fence(line, off, body, in_list)
+  -- A fence requires at least three consecutive backticks or tildes; skip
+  -- list/indentation checks on lines that contain neither.
+  if not (body:find("```", 1, true) or body:find("~~~", 1, true)) then
+    return nil
+  end
+  local body_col = content_col(body)
+  local _, _, content = list_item(body, body_col)
+  local col = content or body_col
   local indent = indentation(line, off, col)
   -- Outside a list, four columns make indented code, which is plain text.
   if not (content or in_list) and indent > 3 then
@@ -157,7 +267,7 @@ local function opening_fence(line, off, in_list)
   end
   local info = body:sub(at + #run)
   -- A backtick in the info string means this is inline code such as ```a```.
-  if run:sub(1, 1) == "`" and info:find("`", 1, true) then
+  if run:byte(1) == BACKTICK and info:find("`", 1, true) then
     return nil
   end
   return { char = run:sub(1, 1), length = #run, indent = indent, item = content ~= nil }, info:match("[^ \t]+")
@@ -197,39 +307,47 @@ local function callout(line, profile)
 end
 
 -- A line that starts no fence and continues no block. `off` is the column of
--- `body` behind the quote markers.
-local function block_entry(body, off, closer, profile)
+-- `body` behind the quote markers. Also returns `col` (first non-blank column
+-- in `body`) so callers do not rescan leading whitespace.
+local function block_entry(body, off, closer, profile, reuse)
   local col = content_col(body)
-  -- A line with text ahead of the opener is still mostly visible.
-  if closer and body:find(closer == "%%" and "%%" or "<!--", col + 1, true) == col + 1 then
-    return entry("comment", "comment", off + col)
+  if col == #body then
+    return entry(reuse, "text", "blank", off + col), col
   end
 
-  local level = heading_level(body)
+  -- A line with text ahead of the opener is still mostly visible.
+  if closer and body:find(closer == "%%" and "%%" or "<!--", col + 1, true) == col + 1 then
+    return entry(reuse, "comment", "comment", off + col), col
+  end
+
+  local start = block_start(body)
+  local level = heading_level(body, start)
   if level then
-    local out = entry("text", "heading", off + col)
+    local out = entry(reuse, "text", "heading", off + col)
     out.level = level
-    return out
+    return out, col
   end
 
   -- Rules come before items: `- - -` and `* * *` look like both.
-  if is_rule(body) then
-    return entry("text", "hr", off + col)
+  if is_rule(body, start) then
+    return entry(reuse, "text", "hr", off + col), col
   end
 
-  local indent, marker, content = list_item(body)
+  local indent, marker, content = list_item(body, col)
   if marker then
-    local out = entry("text", "item", off + content)
+    local out = entry(reuse, "text", "item", off + content)
     out.indent, out.marker = indent, marker
-    out.task = task_state(body:sub(content + 1))
-    return out
+    if body:byte(content + 1) == BRACKET then
+      out.task = task_state(body:sub(content + 1))
+    end
+    return out, col
   end
 
-  if body:find("^%[%^[^%[%] \t]+%]:", block_start(body)) then
-    return entry("text", "footnote", off + col)
+  if body:byte(start) == BRACKET and body:find("^%[%^[^%[%] \t]+%]:", start) then
+    return entry(reuse, "text", "footnote", off + col), col
   end
 
-  return entry("text", col == #body and "blank" or "para", off + col)
+  return entry(reuse, "text", "para", off + col), col
 end
 
 -- Byte ranges between the pipes of a table row, starting at column `from`. The
@@ -349,9 +467,14 @@ end
 --   in_list         indented lines can still belong to a list item
 local INITIAL = { depth = 0, previous = 0, in_list = false }
 
-local function next_state(state, fence, closer, depth, previous, in_list)
+local function next_state(state, fence, closer, depth, previous, in_list, mutate)
   if not (fence or closer) then
     depth = 0
+  end
+  if mutate then
+    state.fence, state.closer, state.depth, state.previous, state.in_list =
+      fence, closer, depth, previous, in_list
+    return state
   end
   if
     fence == state.fence
@@ -375,8 +498,12 @@ local function same_state(a, b)
 end
 
 -- Classifies a line that follows `state` and is not part of the frontmatter.
--- Returns its entry and the state behind it.
-local function step(state, line, profile)
+-- When `reuse` is provided (only by callers that discard each line immediately
+-- and own a private `state`), both `reuse` and `state` are updated in place to
+-- avoid per-line table allocations during bulk indexing.
+-- Returns the entry, the state behind it, and the 0-based column where
+-- uncommented text starts.
+local function step(state, line, profile, reuse)
   local fence, closer = state.fence, state.closer
   local block_depth, in_list = state.depth, state.in_list
 
@@ -387,46 +514,47 @@ local function step(state, line, profile)
     fence, closer = nil, nil
     depth, off = quote_prefix(line, math.huge)
   end
-  local body = line:sub(off + 1)
+  local body = off == 0 and line or line:sub(off + 1)
 
   local out
+  local html_end = 0
   if fence then
     if closes_fence(line, off, fence) then
-      out = entry("fence", "fence", off + content_col(body))
+      out = entry(reuse, "fence", "fence", off + content_col(body))
       fence = nil
     else
-      out = entry("code", "code", off)
+      out = entry(reuse, "code", "code", off)
     end
   elseif closer then
-    out = entry("comment", "comment", off)
+    out = entry(reuse, "comment", "comment", off)
     local _, last = body:find(closer, 1, true)
     if last then
       closer = opens_comment(body:sub(last + 1), profile)
     end
   else
     block_depth = depth
-    local opened, lang = opening_fence(line, off, in_list)
+    local opened, lang = opening_fence(line, off, body, in_list)
     if opened then
       in_list = opened.item or (in_list and opened.indent > 0)
       -- Only the opening line asks for it, and states must compare by what counts.
       opened.item = nil
       fence = opened
-      out = entry("fence", "fence", off + content_col(body))
+      out = entry(reuse, "fence", "fence", off + content_col(body))
       out.lang = lang
     else
-      local opener_col
-      closer, opener_col = opens_comment(body, profile)
-      out = block_entry(body, off, closer, profile)
+      local opener_col, body_col
+      closer, opener_col, html_end = opens_comment(body, profile)
+      out, body_col = block_entry(body, off, closer, profile, reuse)
       -- A comment that opens behind text hides only the rest of this line.
       if opener_col and out.ctx == "text" then
         out.hidden_from = off + opener_col
       end
       if out.kind == "item" then
         in_list = true
-      elseif out.kind ~= "blank" and content_col(body) == 0 then
+      elseif out.kind ~= "blank" and body_col == 0 then
         in_list = false
       end
-      if depth > state.previous and out.kind == "para" then
+      if depth > state.previous and out.kind == "para" and body:byte(block_start(body)) == BRACKET then
         local found = callout(body, profile)
         if found then
           found.title_col = off + found.title_col
@@ -436,7 +564,7 @@ local function step(state, line, profile)
     end
   end
   out.quote = depth
-  return out, next_state(state, fence, closer, block_depth, depth, in_list)
+  return out, next_state(state, fence, closer, block_depth, depth, in_list, reuse ~= nil), off + html_end
 end
 
 --- Like `lines`, but keeps what `update` needs to follow later edits:
@@ -451,7 +579,7 @@ local function tracked(src, profile)
   local state = INITIAL
   for i, line in ipairs(src) do
     if front_end and i <= front_end then
-      L[i] = entry("front", "front", 0)
+      L[i] = entry(nil, "front", "front", 0)
     else
       L[i], state = step(state, line, profile)
     end
@@ -490,10 +618,10 @@ local function updated_front_end(src, front_end, first, new_last)
   if front_end and first >= front_end then
     return front_end
   end
-  if not front_end and first > 0 and src[1] and src[1]:find("^%-%-%-[ \t]*$") then
+  if not front_end and first > 0 and src[1] and is_front_delim(src[1], false) then
     -- There was no closing line, so only a changed one can be it now.
     for i = math.max(first + 1, 2), new_last do
-      if src[i]:find("^%-%-%-[ \t]*$") or src[i]:find("^%.%.%.[ \t]*$") then
+      if is_front_delim(src[i], true) then
         return i
       end
     end
@@ -548,7 +676,7 @@ function M.update(result, first, old_last, new)
       earlier = states[i]
     end
     if front_end and i <= front_end then
-      L[i] = entry("front", "front", 0)
+      L[i] = entry(nil, "front", "front", 0)
     else
       L[i], state = step(state, src[i], result.profile)
     end
@@ -573,21 +701,16 @@ function M.update(result, first, old_last, new)
   add_tables(src, L, from, stop)
 end
 
--- The byte range of a text line that no comment hides. A comment block that
--- starts or ends inside a line leaves part of that line with ctx "text".
-local function uncommented(line, l)
-  -- Every `>` of the quote prefix comes before `text_col`.
-  local _, off = quote_prefix(line, l.quote)
-  local first = off + (html_comments_end(line:sub(off + 1)) or 0)
-  return first, l.hidden_from or #line
-end
-
 local LINK_KINDS = { wiki = true, embed = true, link = true, image = true }
 
 -- A backward scan, because a pattern anchored at the end retries every blank of
 -- a long run and takes quadratic time.
 local function last_content(line, to)
-  while to > 0 and line:find("^[ \t]", to) do
+  while to > 0 do
+    local b = line:byte(to)
+    if b ~= SPACE and b ~= TAB then
+      break
+    end
     to = to - 1
   end
   return to
@@ -598,11 +721,15 @@ end
 function M.closing_hashes(line, from)
   local stop = last_content(line, #line)
   local hashes = stop
-  while hashes > from and line:find("^#", hashes) do
+  while hashes > from and line:byte(hashes) == HASH do
     hashes = hashes - 1
   end
   local blanks = hashes
-  while blanks > from and line:find("^[ \t]", blanks) do
+  while blanks > from do
+    local b = line:byte(blanks)
+    if b ~= SPACE and b ~= TAB then
+      break
+    end
     blanks = blanks - 1
   end
   if hashes < stop and blanks < hashes then
@@ -610,11 +737,39 @@ function M.closing_hashes(line, from)
   end
 end
 
+-- Trims Lua `%s` bytes (space, tab, LF, VT, FF, CR) from `line[first..last]`
+-- without allocating an intermediate substring before trimming.
+local function trim_bytes(line, first, last)
+  while first <= last do
+    local b = line:byte(first)
+    if b ~= SPACE and (b < FIRST_CONTROL_SPACE or b > LAST_CONTROL_SPACE) then
+      break
+    end
+    first = first + 1
+  end
+  while last >= first do
+    local b = line:byte(last)
+    if b ~= SPACE and (b < FIRST_CONTROL_SPACE or b > LAST_CONTROL_SPACE) then
+      break
+    end
+    last = last - 1
+  end
+  return line:sub(first, last)
+end
+
 -- What a reader sees of a heading: its content between `from` and `to` without
 -- delimiters, link targets, comments, block ids and escaping backslashes.
 local function visible_text(line, spans, from, to)
   -- A closing run of `#` is part of the heading syntax.
-  to = math.min(to, M.closing_hashes(line, from) or to)
+  local closing = M.closing_hashes(line, from)
+  if closing and closing < to then
+    to = closing
+  end
+
+  -- Fast path: without spans or backslashes, nothing in the heading is hidden.
+  if #spans == 0 and not line:find("\\", from + 1, true) then
+    return trim_bytes(line, from + 1, to)
+  end
 
   local hidden, literal = {}, {}
   local function mark(set, s, e)
@@ -634,18 +789,27 @@ local function visible_text(line, spans, from, to)
       mark(literal, span.s, span.e)
     end
   end
-  for at in line:gmatch("()%p") do
-    local col = at - 1
-    if not literal[col] and inline.is_escaped(line, col) then
-      hidden[col - 1] = true
+  if line:find("\\", from + 1, true) then
+    for at in line:gmatch("()%p") do
+      local col = at - 1
+      if not literal[col] and inline.is_escaped(line, col) then
+        hidden[col - 1] = true
+      end
     end
   end
 
   local out = {}
+  local run_start
   for col = from, to - 1 do
     if not hidden[col] then
-      out[#out + 1] = line:sub(col + 1, col + 1)
+      run_start = run_start or col
+    elseif run_start then
+      out[#out + 1] = line:sub(run_start + 1, col)
+      run_start = nil
     end
+  end
+  if run_start then
+    out[#out + 1] = line:sub(run_start + 1, to)
   end
   return vim.trim(table.concat(out))
 end
@@ -819,41 +983,51 @@ local function raw_value(src, row, from, stop)
   return table.concat(parts, "\n")
 end
 
+local function item_values(items)
+  local values = {}
+  for i = 1, #items do
+    values[i] = items[i].value
+  end
+  return values
+end
+
 -- The value of the key on `row`, whose lines end at `stop`. Returns the items of
--- a list or a single scalar as `items`, and `value` for `props`.
-local function property(src, row, colon, stop)
+-- a list or a single scalar as `items`, and `value` for `props` unless
+-- `need_value` is false (list keys rebuild their own list from `items`).
+local function property(src, row, colon, stop, need_value)
   local line = src[row]
-  local from = line:find("[^ \t]", colon + 1)
-  if from and is_blank_or_comment(line, from) then
+  local from = first_nonblank(line, colon + 1)
+  if from > #line or is_blank_or_comment(line, from) then
     from = nil
   end
 
-  local rows = {}
-  for i = row + 1, stop do
-    local col = src[i]:find("[^ \t]")
-    if col and src[i]:sub(col, col) ~= "#" then
-      rows[#rows + 1] = i
+  local rows
+  if stop > row then
+    rows = {}
+    for i = row + 1, stop do
+      local col = first_nonblank(src[i], 1)
+      if col <= #src[i] and src[i]:byte(col) ~= HASH then
+        rows[#rows + 1] = i
+      end
     end
   end
 
   local items, value
-  if rows[1] then
+  if rows and rows[1] then
     if not from and src[rows[1]]:find("^[ \t]*%-") then
       local plain
       items, plain = block_list(src, rows)
-      if plain then
-        value = vim.tbl_map(function(item)
-          return item.value
-        end, items)
+      if plain and need_value then
+        value = item_values(items)
       end
     end
   elseif not from then
     items, value = {}, ""
-  elseif line:sub(from, from) == "[" then
+  elseif line:byte(from) == BRACKET then
     items = flow_list(line, from)
-    value = items and vim.tbl_map(function(item)
-      return item.value
-    end, items)
+    if need_value and items then
+      value = item_values(items)
+    end
   else
     local item = scalar(line, from)
     if item then
@@ -866,7 +1040,7 @@ local function property(src, row, colon, stop)
   for _, item in ipairs(items) do
     item.row = item.row or row
   end
-  return items, value or raw_value(src, row, from, stop)
+  return items, need_value and (value or raw_value(src, row, from, stop)) or nil
 end
 
 local LIST_KEYS = { tags = "tags", tag = "tags", aliases = "aliases", alias = "aliases" }
@@ -898,10 +1072,10 @@ local function read_frontmatter(src, stop, doc)
   while row < stop do
     local line = src[row]
     local colon
+    local b = line:byte(1)
     -- Indented lines, comments and list items are no keys.
-    if line:find("^[^ \t#%-]") then
-      local first = line:sub(1, 1)
-      local close = (first == '"' or first == "'") and closing_quote(line, 1)
+    if b and b ~= SPACE and b ~= TAB and b ~= HASH and b ~= DASH then
+      local close = (b == QUOTE or b == APOSTROPHE) and closing_quote(line, 1)
       colon = line:find(":[ \t]", close or 1) or line:find(":$", close or 1)
     end
 
@@ -921,8 +1095,8 @@ local function read_frontmatter(src, stop, doc)
         key = quoted_value(key, 1, #key)
       end
 
-      local items, value = property(src, row, colon, last)
       local list_key = LIST_KEYS[key]
+      local items, value = property(src, row, colon, last, list_key == nil)
       if not list_key then
         doc.props[key] = value
       else
@@ -955,28 +1129,47 @@ function M.document(src, profile)
     read_frontmatter(src, front_end, doc)
   end
 
-  for i, l in ipairs(M.lines(src, profile)) do
-    if l.ctx == "text" then
-      local line, row = src[i], i - 1
-      local first, last = uncommented(line, l)
-      local spans = vim.tbl_filter(function(span)
-        return span.s >= first and span.s < last
-      end, inline.scan(line, profile))
+  -- Step directly with private reusable `state` and `scratch` tables without
+  -- building `L`/`states` arrays or running `add_tables`: table classification
+  -- never changes `ctx`, headings, tasks, or comment bounds.
+  local state = { depth = 0, previous = 0, in_list = false }
+  local scratch = {}
+  local links, tags, blocks, headings, tasks = doc.links, doc.tags, doc.blocks, doc.headings, doc.tasks
+  for i = (front_end or 0) + 1, #src do
+    local line = src[i]
+    local l, first
+    l, state, first = step(state, line, profile, scratch)
+    if l.ctx == "text" and l.kind ~= "blank" then
+      local row = i - 1
+      local last = l.hidden_from or #line
+      local raw_spans = inline.scan(line, profile)
+      local spans = raw_spans
+      if #raw_spans > 0 and (first > 0 or last < #line) then
+        spans = {}
+        for j = 1, #raw_spans do
+          local span = raw_spans[j]
+          if span.s >= first and span.s < last then
+            spans[#spans + 1] = span
+          end
+        end
+      end
 
-      for _, span in ipairs(spans) do
-        if LINK_KINDS[span.kind] then
+      for j = 1, #spans do
+        local span = spans[j]
+        local kind = span.kind
+        if LINK_KINDS[kind] then
           span.line = row
-          doc.links[#doc.links + 1] = span
-        elseif span.kind == "tag" then
-          doc.tags[#doc.tags + 1] = { name = span.name, line = row, col = span.s, end_col = span.e }
-        elseif span.kind == "blockid" then
-          doc.blocks[#doc.blocks + 1] = { id = span.name, line = row }
+          links[#links + 1] = span
+        elseif kind == "tag" then
+          tags[#tags + 1] = { name = span.name, line = row, col = span.s, end_col = span.e }
+        elseif kind == "blockid" then
+          blocks[#blocks + 1] = { id = span.name, line = row }
         end
       end
 
       if l.kind == "heading" and l.text_col >= first and l.text_col < last then
         local title = visible_text(line, spans, l.text_col + l.level, last)
-        doc.headings[#doc.headings + 1] = {
+        headings[#headings + 1] = {
           level = l.level,
           text = title,
           line = row,
@@ -984,7 +1177,7 @@ function M.document(src, profile)
         }
       end
       if l.task and l.text_col < last then
-        doc.tasks[#doc.tasks + 1] = { line = row, col = l.text_col, state = l.task }
+        tasks[#tasks + 1] = { line = row, col = l.text_col, state = l.task }
       end
     end
   end
