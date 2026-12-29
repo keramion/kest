@@ -785,3 +785,19 @@ T.test("obsidian_settings ignores symlinked JSON files pointing outside the vaul
 
   T.eq(vault.obsidian_settings(root), { daily = {}, templates = {} })
 end)
+
+-- A vault at a parent of $HOME would index everything in $HOME.
+T.test("a folder containing $HOME is never indexed", function()
+  local root = T.vault({ ["base/user/a.md"] = "" })
+  local old = vim.env.HOME
+  vim.env.HOME = root .. "/base/user"
+  local ok, excluded = pcall(vault.excluded_root, root .. "/base")
+  vim.env.HOME = old
+  T.eq({ ok, excluded }, { true, true })
+end)
+
+-- "$" is a legal folder name; expanding it looks for the root somewhere else.
+T.test("a vault folder named $HOME is detected literally", function()
+  local root = T.vault({ ["$HOME/.obsidian/app.json"] = "{}", ["$HOME/a.md"] = "" })
+  T.eq(vault.root_for(root .. "/$HOME/a.md"), { root = root .. "/$HOME", flavor = "obsidian" })
+end)

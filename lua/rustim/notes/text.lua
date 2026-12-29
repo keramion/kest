@@ -110,6 +110,10 @@ end
 ---@param s string
 ---@return string
 function M.fold(s)
+  -- vim.fn.tolower rejects embedded NUL bytes; fold each NUL-free run separately.
+  if s:find("%z") then
+    return (s:gsub("[^%z]+", vim.fn.tolower))
+  end
   return vim.fn.tolower(s)
 end
 

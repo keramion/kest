@@ -98,3 +98,11 @@ T.test("read fails on missing file", function()
   T.eq(lines, nil)
   T.eq(type(err), "string")
 end)
+
+-- One stray NUL byte in a heading must not drop the whole note from the index.
+T.test("a NUL byte in a heading does not raise", function()
+  local index = require("rustim.notes.index")
+  local ix = index.new("/unused", "gfm")
+  local ok, err = pcall(ix.set, ix, "a.md", { "# a\0b" })
+  assert(ok, err)
+end)

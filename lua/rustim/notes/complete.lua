@@ -257,8 +257,9 @@ local function heading_items(ix, from_rel, ctx, row, col, suffix)
   local prefix = text.fold(ctx.prefix)
   local items = {}
   for i, heading in ipairs(doc.headings) do
-    if starts_with(text.fold(heading.text), prefix) then
-      items[#items + 1] = make_item(heading.text, heading.text .. suffix, row, ctx.start_col, col, {
+    local anchor = resolve.heading_anchor(heading.text)
+    if anchor ~= "" and (starts_with(text.fold(heading.text), prefix) or starts_with(text.fold(anchor), prefix)) then
+      items[#items + 1] = make_item(heading.text, anchor .. suffix, row, ctx.start_col, col, {
         kind = CompletionItemKind.Reference,
         detail = string.rep("#", heading.level),
         sort_text = string.format("%05d", i),
