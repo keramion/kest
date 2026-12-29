@@ -289,6 +289,17 @@ function M.write_new(root, rel, text)
   return true, nil
 end
 
+--- True if `rel` lies in a folder that listing skips, so that no other way into
+--- the index picks up its files.
+---@param rel string
+---@return boolean
+function M.excluded(rel)
+  for dir in rel:gmatch("([^/]+)/") do
+    if EXCLUDED_DIR_SET[dir] then return true end
+  end
+  return false
+end
+
 local function is_excluded_root(real_root)
   if not real_root or platform.is_fs_root(real_root) then return true end
   for _, candidate in ipairs({ vim.env.HOME, uv.os_homedir() }) do
