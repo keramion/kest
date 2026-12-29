@@ -564,3 +564,99 @@ T.test("closing_hashes needs a blank before the closing run", function()
   T.eq(parse.closing_hashes("# a", 1), nil)
   T.eq(parse.closing_hashes("#", 1), nil)
 end)
+
+-- Lines that open, close or interrupt every construct `lines` keeps state for.
+local PIECES = {
+  "", "", "text", "text", "  indented", "    code | x", "# head", "- - -",
+  "```", "```lua", "~~~", "````", "  ```", "- ```", "1. ~~~", "> ```", "> > ```",
+  "%%", "a %% b", "%% c %%", "<!--", "-->", "x --> <!--", "<!-- c -->",
+  "---", "---", "...", "k: v",
+  "> q", "> > q", ">", "> [!note] t", "> [!tip]-", "> - item",
+  "- item", "* [ ] task", "  - nested", "      deep",
+  "| a | b |", "|---|---|", "a | b", "-|-", "|:--|", "| c |", "> | a | b |", "> |---|---|",
+  "[^1]: note",
+}
+
+local function random_lines(count)
+  local out = {}
+  for i = 1, count do
+    out[i] = PIECES[math.random(#PIECES)]
+  end
+  return out
+end
+
+-- Replaces rows `[first, old_last)` in both a plain copy and the tracked result
+-- and requires the latter to be what parsing from scratch gives.
+local function edit(src, result, first, old_last, new, label)
+  local after = vim.list_slice(src, 1, first)
+  vim.list_extend(after, new)
+  vim.list_extend(after, src, old_last + 1)
+  parse.update(result, first, old_last, vim.list_slice(new))
+  local fresh = parse.tracked(vim.list_slice(after), result.profile)
+  if not vim.deep_equal(result, fresh) then
+    error(("%s: rows [%d, %d) of %s replaced by %s: expected %s, got %s"):format(label, first, old_last,
+      vim.inspect(src), vim.inspect(new), vim.inspect(fresh.L), vim.inspect(result.L)), 0)
+  end
+  T.eq(result.L, parse.lines(after, result.profile), label)
+  return after
+end
+
+T.test("tracked gives the same classification as lines", function()
+  local src = { "---", "a: 1", "---", "- ```", "  x", "  ```", "> %%", "> y", "| a |", "|---|" }
+  T.eq(parse.tracked(src, obsidian).L, parse.lines(src, obsidian))
+end)
+
+T.test("update follows edits that open and close blocks and tables", function()
+  local cases = {
+    { { "a", "b", "c" }, 0, 0, { "```" } },
+    { { "```", "b", "```", "c" }, 0, 1, {} },
+    { { "---", "a", "b" }, 2, 3, { "---" } },
+    { { "---", "a", "---", "b" }, 2, 3, {} },
+    { { "a", "---", "b" }, 0, 1, { "---" } },
+    { { "| a | b |", "|---|---|", "| 1 | 2 |", "| 3 | 4 |" }, 3, 4, {} },
+    { { "| a | b |", "|---|---|", "| 1 | 2 |", "| 3 | 4 |" }, 1, 2, { "x" } },
+    { { "h", "x", "| 1 | 2 |" }, 1, 2, { "|---|---|" } },
+    { { "x", "| a |", "|---|", "| 1 |" }, 0, 0, { "new", "" } },
+    { { "| a |", "|---|", "|---|", "| 1 |" }, 0, 1, {} },
+    { { "> a", "> [!note]" }, 0, 1, { "b" } },
+    { { "- a", "", "      ```", "x" }, 0, 1, { "b" } },
+    { {}, 0, 0, { "%%", "a" } },
+    { { "%%", "a" }, 0, 2, {} },
+  }
+  for i, case in ipairs(cases) do
+    local src = case[1]
+    edit(src, parse.tracked(vim.list_slice(src), obsidian), case[2], case[3], case[4], "case " .. i)
+  end
+end)
+
+T.test("update equals a full parse for many random edits", function()
+  for seed = 1, 1500 do
+    math.randomseed(seed)
+    local profile = seed % 4 == 0 and gfm or obsidian
+    local src = random_lines(math.random(0, 24))
+    if seed % 3 == 0 then
+      table.insert(src, 1, "---")
+    end
+    local result = parse.tracked(vim.list_slice(src), profile)
+    for step = 1, 12 do
+      local first = math.random(8) == 1 and 0 or math.random(0, #src)
+      local old_last = math.min(#src, first + math.random(0, 3))
+      src = edit(src, result, first, old_last, random_lines(math.random(0, 3)), ("seed %d step %d"):format(seed, step))
+    end
+  end
+end)
+
+T.test("update leaves the rows far from an edit alone", function()
+  local src = {}
+  for _ = 1, 300 do
+    vim.list_extend(src, { "## h", "```", "x", "```", "| a |", "|---|", "" })
+  end
+  local result = parse.tracked(src, obsidian)
+  local before = vim.list_slice(result.L)
+  parse.update(result, 700, 701, { "changed" })
+  local replaced = 0
+  for i, l in ipairs(result.L) do
+    replaced = replaced + (rawequal(l, before[i]) and 0 or 1)
+  end
+  assert(replaced <= 2, replaced .. " rows were parsed again")
+end)

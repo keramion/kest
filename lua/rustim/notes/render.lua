@@ -163,23 +163,55 @@ local function visible(buf)
   return merged, width
 end
 
+-- Adds an edit that made rows `[first, old_last)` into `[first, new_last)` to
+-- the rows changed since the last parse: `old_last` counts in the parsed lines,
+-- `new_last` in the buffer as it is now.
+local function record(cache, tick, first, old_last, new_last)
+  local change = cache.change
+  if change then
+    local stop = math.max(change.new_last, old_last)
+    change.first = math.min(change.first, first)
+    change.old_last = change.old_last + stop - change.new_last
+    change.new_last = stop + new_last - old_last
+  else
+    change = { first = first, old_last = old_last, new_last = new_last }
+    cache.change = change
+  end
+  change.tick = tick
+end
+
+-- The parse of `buf` as it is now. The recorded edits are only trusted if they
+-- account for the current tick and length; a buffer can also change without
+-- reporting it, such as under 'inccommand'.
 local function parsed(buf, state)
   local tick = api.nvim_buf_get_changedtick(buf)
   local cache = state.cache
-  if not cache or cache.tick ~= tick or cache.profile ~= state.profile then
-    local lines = api.nvim_buf_get_lines(buf, 0, -1, false)
-    cache = { tick = tick, profile = state.profile, lines = lines, L = parse.lines(lines, state.profile) }
-    state.cache = cache
+  if cache and cache.doc.profile == state.profile then
+    local change = cache.change
+    if not change and cache.tick == tick then
+      return cache.doc
+    end
+    if change and change.tick == tick then
+      local src = cache.doc.src
+      if #src - change.old_last + change.new_last == api.nvim_buf_line_count(buf) then
+        local new = api.nvim_buf_get_lines(buf, change.first, change.new_last, false)
+        parse.update(cache.doc, change.first, change.old_last, new)
+        cache.tick, cache.change = tick, nil
+        return cache.doc
+      end
+    end
   end
-  return cache
+  local doc = parse.tracked(api.nvim_buf_get_lines(buf, 0, -1, false), state.profile)
+  state.cache = { tick = tick, doc = doc }
+  return doc
 end
 
 local function compute(buf, state, first, last, width, raw)
-  local cache = parsed(buf, state)
+  local doc = parsed(buf, state)
   local opts = { nerd = vim.g.have_nerd_font ~= false, width = width }
   return vim.tbl_filter(function(mark)
     return not raw[1] or mark[1] < raw[1] or mark[1] >= raw[2]
-  end, marks.compute(cache.lines, cache.L, first, last, state.profile, opts))
+  end, marks.compute(doc.src, doc.L, first, last, state.profile, opts))
 end
 
 --- The marks to draw for the rows `first` up to but excluding `last` of the
@@ -257,15 +289,28 @@ local function listen(buf)
     schedule()
   end
   state.listening = api.nvim_buf_attach(buf, false, {
-    on_lines = changed,
+    on_lines = function(_, _, tick, first, old_last, new_last)
+      if state.cache then
+        record(state.cache, tick, first, old_last, new_last)
+      end
+      return changed()
+    end,
+    -- The tick can move on without new text, as after some undos.
+    on_changedtick = function(_, _, tick)
+      local cache = state.cache
+      if cache then
+        local holder = cache.change or cache
+        holder.tick = tick
+      end
+    end,
     -- Reloading and unloading drop the extmarks, so they must be set again even
-    -- if nothing else differs.
+    -- if nothing else differs. Neither says which lines changed.
     on_reload = function()
-      state.drawn = nil
+      state.drawn, state.cache = nil, nil
       return changed()
     end,
     on_detach = function()
-      state.listening, state.drawn = false, nil
+      state.listening, state.drawn, state.cache = false, nil, nil
     end,
   })
 end
