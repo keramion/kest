@@ -132,9 +132,10 @@ end
 
 -- The path and stat of `rel` if it is a regular file that listing would report:
 -- inside an indexable root, outside skipped folders and reached without any
--- symlink.
-local function disk_file(root, rel)
-  if vault.excluded_root(root) or vault.excluded(rel) or not vault.inside(root, rel) then
+-- symlink. `root_checked` skips repeating the root-level exclusion check within
+-- a single build/refresh pass; every per-file check still runs.
+local function disk_file(root, rel, root_checked)
+  if (not root_checked and vault.excluded_root(root)) or vault.excluded(rel) or not vault.inside(root, rel) then
     return nil
   end
   local path, st = root, nil
@@ -150,26 +151,30 @@ local function disk_file(root, rel)
   end
 end
 
---- Bring `rel` up to date with the disk, discarding unsaved text.
----@param rel string
-function Index:reload(rel)
-  local path, st = disk_file(self.root, rel)
+local function reload_file(ix, rel, root_checked)
+  local path, st = disk_file(ix.root, rel, root_checked)
   if not path then
-    return self:remove(rel)
+    return ix:remove(rel)
   end
 
   if not is_note(rel) then
-    self:add_other(rel)
+    ix:add_other(rel)
   elseif st.size > M.MAX_BYTES then
-    return skip(self, rel)
+    return skip(ix, rel)
   else
     local lines = text.read(path, M.MAX_BYTES)
     if not lines then
-      return self:remove(rel)
+      return ix:remove(rel)
     end
-    self:set(rel, lines)
+    ix:set(rel, lines)
   end
-  self.stats[rel] = { mtime = st.mtime, size = st.size }
+  ix.stats[rel] = { mtime = st.mtime, size = st.size }
+end
+
+--- Bring `rel` up to date with the disk, discarding unsaved text.
+---@param rel string
+function Index:reload(rel)
+  reload_file(self, rel, false)
 end
 
 -- Files beyond the cap are only counted, so each listing replaces the last count
@@ -187,8 +192,15 @@ local function capped(md, other)
 end
 
 -- One broken file must not end the chain of slices, or no callback would fire.
-local function index_file(ix, rel)
-  if not pcall(ix.reload, ix, rel) then
+-- Use the fast path only when `ix.reload` has not been replaced on the instance.
+local function index_file(ix, rel, root_checked)
+  local ok
+  if root_checked and ix.reload == Index.reload then
+    ok = pcall(reload_file, ix, rel, true)
+  else
+    ok = pcall(ix.reload, ix, rel)
+  end
+  if not ok then
     skip(ix, rel)
   end
 end
@@ -206,7 +218,9 @@ local function run(ix, callbacks, plan, visit)
     if ix.job ~= job then
       return
     end
-    local rels = plan(md, other, partial)
+    -- Root exclusion cannot vary across files of one listing; check it once per pass.
+    local root_ok = not vault.excluded_root(ix.root)
+    local rels = root_ok and plan(md, other, partial) or {}
     local i = 1
     job.timer = assert(uv.new_timer())
 
@@ -217,7 +231,7 @@ local function run(ix, callbacks, plan, visit)
       end
       local deadline = uv.hrtime() + SLICE_NS
       while i <= #rels and uv.hrtime() < deadline do
-        visit(rels[i])
+        visit(rels[i], root_ok)
         i = i + 1
       end
       if i <= #rels then
@@ -244,10 +258,10 @@ function Index:build(cb)
     local rels, over = capped(md, other)
     set_overflow(self, #over)
     return rels
-  end, function(rel)
+  end, function(rel, root_ok)
     -- Unsaved buffer text wins over the disk.
     if not self.dirty[rel] then
-      index_file(self, rel)
+      index_file(self, rel, root_ok)
     end
   end)
 end
@@ -293,14 +307,14 @@ function Index:refresh(cb)
       end
     end
     return rels
-  end, function(rel)
+  end, function(rel, root_ok)
     if self.dirty[rel] then
       return
     end
     if gone[rel] then
       self:remove(rel)
     elseif not unchanged(self, rel) then
-      index_file(self, rel)
+      index_file(self, rel, root_ok)
     end
   end)
 end
