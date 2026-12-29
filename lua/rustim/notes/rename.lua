@@ -1,7 +1,9 @@
 -- Rename planning for rustim notes.
+local flavor = require("rustim.notes.flavor")
 local fsops = require("config.fsops")
 local index = require("rustim.notes.index")
 local inline = require("rustim.notes.inline")
+local parse = require("rustim.notes.parse")
 local resolve = require("rustim.notes.resolve")
 local text = require("rustim.notes.text")
 local vault = require("rustim.notes.vault")
@@ -109,6 +111,36 @@ local function split_segs(rel)
   return segs
 end
 
+-- Mirrors resolve.lua's path normalization so rename can tell direct relative
+-- markdown links apart from obsidian wiki fallbacks.
+local function normalize_md_path(from_rel, decoded)
+  if decoded:sub(-1) == "/" then
+    return nil
+  end
+  local parts = {}
+  local rest
+  if decoded:sub(1, 1) == "/" then
+    rest = decoded:sub(2)
+  else
+    rest = decoded
+    local from_dir = vim.fs.dirname(from_rel)
+    if from_dir and from_dir ~= "." then
+      parts = split_segs(from_dir)
+    end
+  end
+  for seg in rest:gmatch("[^/]+") do
+    if seg == ".." then
+      if not parts[1] then
+        return nil
+      end
+      parts[#parts] = nil
+    elseif seg ~= "." then
+      parts[#parts + 1] = seg
+    end
+  end
+  return parts[1] and table.concat(parts, "/") or nil
+end
+
 local function relative_path(from_rel, to_rel)
   local from_dir = vim.fs.dirname(from_rel)
   local from_segs = (from_dir and from_dir ~= ".") and split_segs(from_dir) or {}
@@ -147,7 +179,7 @@ local function encode_md_target(target, has_angle, was_pct)
   return target
 end
 
-local function wiki_target_range(line, span)
+local function wiki_link_part(line, span)
   local open_len = span.kind == "embed" and 3 or 2
   local raw = line:sub(span.s + 1, span.e)
   local open_delim = span.kind == "embed" and "![[" or "[["
@@ -161,6 +193,14 @@ local function wiki_target_range(line, span)
     local escaped = inline.is_escaped(content, pipe - 1)
     link = content:sub(1, pipe - (escaped and 2 or 1))
   end
+  return open_len, link
+end
+
+local function wiki_target_range(line, span)
+  local open_len, link = wiki_link_part(line, span)
+  if not open_len then
+    return nil
+  end
   local hash = link:find("#", 1, true)
   local target_region = hash and link:sub(1, hash - 1) or link
   local lead = target_region:match("^%s*")
@@ -168,6 +208,26 @@ local function wiki_target_range(line, span)
   local col = span.s + open_len + #lead
   local end_col = span.s + open_len + #target_region - #trail
   if end_col < col or line:sub(col + 1, end_col) ~= span.target then
+    return nil
+  end
+  return col, end_col
+end
+
+local function wiki_anchor_range(line, span)
+  local open_len, link = wiki_link_part(line, span)
+  if not open_len then
+    return nil
+  end
+  local hash = link:find("#", 1, true)
+  if not hash then
+    return nil
+  end
+  local anchor_region = link:sub(hash + 1)
+  local lead = anchor_region:match("^%s*")
+  local trail = anchor_region:match("%s*$")
+  local col = span.s + open_len + hash + #lead
+  local end_col = span.s + open_len + #link - #trail
+  if end_col < col or line:sub(col + 1, end_col) ~= span.anchor then
     return nil
   end
   return col, end_col
@@ -269,6 +329,35 @@ local function md_edit(line, span, effective_from_rel, to_rel)
   }
 end
 
+local function md_anchor_edit(line, span, new_anchor)
+  if line:sub(span.inner_e + 1, span.inner_e + 2) ~= "](" then
+    return nil
+  end
+  local has_angle, inner_start, inner_end = scan_md_dest(line, span.inner_e + 3)
+  if has_angle == nil then
+    return nil
+  end
+  local raw_dest = line:sub(inner_start, inner_end - 1)
+  local hash_pos = target_end_in_raw_dest(raw_dest)
+  if hash_pos > #raw_dest then
+    return nil
+  end
+  local raw_anchor = raw_dest:sub(hash_pos + 1)
+  local unescaped = raw_anchor:gsub("\\(%p)", "%1")
+  if unescaped ~= span.anchor then
+    return nil
+  end
+  local was_pct = raw_anchor:find("%%%x%x") ~= nil
+  local col = inner_start + hash_pos - 1
+  return {
+    line = span.line,
+    col = col,
+    end_col = col + #raw_anchor,
+    old = raw_anchor,
+    new = encode_md_target(new_anchor, has_angle, was_pct),
+  }
+end
+
 local function buffer_lines(real_path)
   for _, buf in ipairs(vim.api.nvim_list_bufs()) do
     if vim.api.nvim_buf_is_valid(buf) and vim.api.nvim_buf_is_loaded(buf) then
@@ -317,6 +406,59 @@ local function span_lookup(doc)
   return map
 end
 
+local function sort_edits(list)
+  table.sort(list, function(a, b)
+    if a.line ~= b.line then
+      return a.line < b.line
+    end
+    return a.col < b.col
+  end)
+end
+
+local function group_backlinks(ix, rel)
+  local grouped, order = {}, {}
+  for _, bl in ipairs(resolve.backlinks(ix, rel)) do
+    local list = grouped[bl.rel]
+    if not list then
+      list = {}
+      grouped[bl.rel] = list
+      order[#order + 1] = bl.rel
+    end
+    list[#list + 1] = bl
+  end
+  return grouped, order
+end
+
+local function heading_edit(line, row, l, profile, new_text)
+  if not l or l.ctx ~= "text" or l.kind ~= "heading" then
+    return nil
+  end
+  local from = l.text_col + l.level
+  local after_ws = line:match("^[ \t]*()", from + 1) - 1
+  local close_col = parse.closing_hashes(line, from)
+  local end_col = close_col or #line:gsub("[ \t]+$", "")
+  if not close_col then
+    -- Preserve a trailing block ID attached to the heading line.
+    for _, span in ipairs(inline.scan(line, profile)) do
+      if span.kind == "blockid" and span.e == end_col and span.s > after_ws then
+        end_col = #line:sub(1, span.s):gsub("[ \t]+$", "")
+        break
+      end
+    end
+  end
+  if end_col < after_ws then
+    end_col = after_ws
+  end
+  local prefix = after_ws == from and " " or ""
+  return {
+    line = row,
+    col = after_ws,
+    end_col = end_col,
+    old = line:sub(after_ws + 1, end_col),
+    new = prefix .. new_text,
+  }
+end
+
 local function plan_note(ix, req)
   local clean_from, ferr = fsops.validate_name(req.from)
   if not clean_from then
@@ -346,22 +488,17 @@ local function plan_note(ix, req)
   end
 
   local post_ix = post_move_index(ix, clean_from, clean_to)
-  local grouped, order = {}, {}
-  for _, bl in ipairs(resolve.backlinks(ix, clean_from)) do
-    local list = grouped[bl.rel]
-    if not list then
-      list = {}
-      grouped[bl.rel] = list
-      order[#order + 1] = bl.rel
-    end
-    list[#list + 1] = bl
-  end
+  local grouped, order = group_backlinks(ix, clean_from)
 
   local edits = {}
+  local moved_lines
   for _, rel in ipairs(order) do
     local lines, rerr = read_note_lines(ix, rel)
     if not lines then
       return nil, rerr
+    end
+    if rel == clean_from then
+      moved_lines = lines
     end
     local spans = span_lookup(ix.docs[rel])
     local effective_from = (rel == clean_from) and clean_to or rel
@@ -398,6 +535,48 @@ local function plan_note(ix, req)
     end
   end
 
+  -- Moving across folders shifts the base directory for direct relative md links
+  -- and images inside the moved note; self-links were already handled above.
+  if vim.fs.dirname(clean_from) ~= vim.fs.dirname(clean_to) then
+    local file_edits = edits[clean_from] or {}
+    for _, span in ipairs(ix.docs[clean_from].links) do
+      if (span.kind == "link" or span.kind == "image")
+        and span.target
+        and span.target ~= ""
+        and not inline.has_scheme(span.target)
+      then
+        local decoded = percent_decode(span.target)
+        if decoded:sub(1, 1) ~= "/" then
+          local hit = resolve.link(ix, clean_from, span)
+          if hit and hit.rel ~= clean_from and normalize_md_path(clean_from, decoded) == hit.rel then
+            if not moved_lines then
+              local rerr
+              moved_lines, rerr = read_note_lines(ix, clean_from)
+              if not moved_lines then
+                return nil, rerr
+              end
+            end
+            local line = moved_lines[span.line + 1]
+            if not line then
+              return nil, "index is out of sync with disk: " .. clean_from
+            end
+            local edit = md_edit(line, span, clean_to, hit.rel)
+            if not edit then
+              return nil, "index is out of sync with disk: " .. clean_from
+            end
+            if edit.old ~= edit.new then
+              file_edits[#file_edits + 1] = edit
+            end
+          end
+        end
+      end
+    end
+    if file_edits[1] then
+      sort_edits(file_edits)
+      edits[clean_from] = file_edits
+    end
+  end
+
   return {
     move = { from = clean_from, to = clean_to },
     edits = edits,
@@ -405,18 +584,169 @@ local function plan_note(ix, req)
   }, nil
 end
 
+local function plan_heading(ix, req)
+  local clean_rel, rerr = fsops.validate_name(req.rel)
+  if not clean_rel then
+    return nil, rerr
+  end
+  local _, werr = vault.writable(ix.root, clean_rel)
+  if werr then
+    return nil, werr
+  end
+  local doc = ix.docs[clean_rel]
+  if not doc then
+    return nil, "note not found: " .. clean_rel
+  end
+  if type(req.line) ~= "number" or req.line < 0 or math.floor(req.line) ~= req.line then
+    return nil, "invalid heading line"
+  end
+  local old_heading
+  for _, h in ipairs(doc.headings) do
+    if h.line == req.line then
+      old_heading = h
+      break
+    end
+  end
+  if not old_heading then
+    return nil, "heading not found at line " .. tostring(req.line)
+  end
+  if type(req.new) ~= "string" or req.new:find("[\r\n%z]") then
+    return nil, "invalid heading text"
+  end
+  local new_text = vim.trim(req.new)
+  if new_text == "" then
+    return nil, "heading text cannot be empty"
+  end
+  if new_text == old_heading.text then
+    return nil, "heading is unchanged"
+  end
+
+  local target_lines, rderr = read_note_lines(ix, clean_rel)
+  if not target_lines then
+    return nil, rderr
+  end
+  local profile = flavor.get(ix.flavor)
+  local block_lines = parse.lines(target_lines, profile)
+  local old_line = target_lines[req.line + 1]
+  local h_edit = old_line and heading_edit(old_line, req.line, block_lines[req.line + 1], profile, new_text)
+  if not h_edit then
+    return nil, "index is out of sync with disk: " .. clean_rel
+  end
+
+  -- Re-parse the edited note so duplicate-heading slug shifts and visible text
+  -- come from parse.document rather than duplicating its rules here.
+  local new_lines = vim.list_slice(target_lines)
+  new_lines[req.line + 1] = old_line:sub(1, h_edit.col) .. h_edit.new .. old_line:sub(h_edit.end_col + 1)
+  local new_doc = parse.document(new_lines, profile)
+  local new_by_line = {}
+  for _, h in ipairs(new_doc.headings) do
+    new_by_line[h.line] = h
+  end
+  local slug_map = {}
+  for _, h in ipairs(doc.headings) do
+    local new_h = new_by_line[h.line]
+    if new_h and h.slug ~= new_h.slug then
+      slug_map[h.slug] = new_h.slug
+    end
+  end
+  local target_new_h = new_by_line[req.line]
+  local new_wiki_anchor = resolve.heading_anchor(target_new_h and target_new_h.text or new_text)
+
+  local edits = { [clean_rel] = { h_edit } }
+  local grouped, order = group_backlinks(ix, clean_rel)
+  for _, rel in ipairs(order) do
+    local lines = (rel == clean_rel) and target_lines or nil
+    if not lines then
+      local lerr
+      lines, lerr = read_note_lines(ix, rel)
+      if not lines then
+        return nil, lerr
+      end
+    end
+    local spans = span_lookup(ix.docs[rel])
+    local file_edits = edits[rel] or {}
+    for _, bl in ipairs(grouped[rel]) do
+      local span = spans[bl.line .. ":" .. bl.col .. ":" .. bl.end_col]
+      if span and span.anchor and span.anchor ~= "" then
+        local overlaps_heading = rel == clean_rel
+          and span.line == req.line
+          and span.s < h_edit.end_col
+          and span.e > h_edit.col
+        if not overlaps_heading then
+          local line = lines[span.line + 1]
+          if not line then
+            return nil, "index is out of sync with disk: " .. rel
+          end
+          local edit
+          if span.kind == "wiki" or span.kind == "embed" then
+            if span.anchor:sub(1, 1) ~= "^" and new_wiki_anchor ~= "" then
+              local hit = resolve.link(ix, rel, span)
+              if hit and hit.rel == clean_rel and hit.line == req.line then
+                local col, end_col = wiki_anchor_range(line, span)
+                if not col then
+                  return nil, "index is out of sync with disk: " .. rel
+                end
+                edit = { line = span.line, col = col, end_col = end_col, old = span.anchor, new = new_wiki_anchor }
+              end
+            end
+          elseif span.kind == "link" or span.kind == "image" then
+            local decoded_target = percent_decode(span.target or "")
+            local uses_slug = (not span.target or span.target == "")
+              or (normalize_md_path(rel, decoded_target) == clean_rel)
+            if uses_slug then
+              local new_slug = slug_map[text.fold(percent_decode(span.anchor))]
+              if new_slug and new_slug ~= "" then
+                edit = md_anchor_edit(line, span, new_slug)
+                if not edit then
+                  return nil, "index is out of sync with disk: " .. rel
+                end
+              end
+            elseif new_wiki_anchor ~= "" then
+              local hit = resolve.link(ix, rel, span)
+              if hit and hit.rel == clean_rel and hit.line == req.line then
+                edit = md_anchor_edit(line, span, new_wiki_anchor)
+                if not edit then
+                  return nil, "index is out of sync with disk: " .. rel
+                end
+              end
+            end
+          end
+          if edit and edit.old ~= edit.new then
+            file_edits[#file_edits + 1] = edit
+          end
+        end
+      end
+    end
+    if file_edits[1] then
+      sort_edits(file_edits)
+      edits[rel] = file_edits
+    end
+  end
+
+  return {
+    edits = edits,
+    skipped = ix.skipped,
+  }, nil
+end
+
 --- Build a rename plan without touching disk or mutating `ix`.
 ---@param ix table
----@param req table { kind = "note", from = string, to = string }
+---@param req table { kind = "note", from = string, to = string } | { kind = "heading", rel = string, line = integer, new = string }
 ---@return table|nil plan, string|nil err
 function M.plan(ix, req)
   if not ix or not ix.ready then
     return nil, "index is not ready"
   end
-  if type(req) ~= "table" or req.kind ~= "note" then
+  if type(req) ~= "table" then
     return nil, "unsupported rename request"
   end
-  return plan_note(ix, req)
+  if req.kind == "note" then
+    return plan_note(ix, req)
+  end
+  if req.kind == "heading" then
+    return plan_heading(ix, req)
+  end
+  return nil, "unsupported rename request"
 end
 
 return M
