@@ -104,6 +104,7 @@ return {
         { "<leader>f", group = "Find" },
         { "<leader>g", group = "Git" },
         { "<leader>j", group = "Jujutsu" },
+        { "<leader>n", group = "Notes" },
         { "<leader>r", group = "Rust" },
         { "<leader>R", group = "Remote SSH" },
         { "<leader>s", group = "Search & replace" },

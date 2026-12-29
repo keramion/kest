@@ -190,12 +190,23 @@ T.test("property_entries aggregates frontmatter keys and matches property_note_e
   T.eq(pickers.property_note_entries(ix, nil), {})
 end)
 
-T.test("search_opts enforces vault root and --no-config", function()
-  local root = T.vault({ ["a.md"] = "hello" })
-  T.eq(pickers.search_opts({ root = root }), {
-    cwd = root,
-    additional_args = { "--no-config" },
+T.test("search_opts enforces vault root and sees what the listing sees", function()
+  local root = T.vault({
+    [".gitignore"] = "a.md\n",
+    ["a.md"] = "needle",
+    [".github/b.md"] = "needle",
+    [".obsidian/c.md"] = "needle",
   })
+  local opts = pickers.search_opts({ root = root })
+  T.eq(opts.cwd, root)
+  T.eq(opts.additional_args[1], "--no-config")
+  if vim.fn.executable("rg") == 1 then
+    local cmd = vim.list_extend({ "rg", "--files-with-matches" }, opts.additional_args)
+    vim.list_extend(cmd, { "needle", "." })
+    local out = vim.split(vim.system(cmd, { cwd = opts.cwd, text = true }):wait().stdout, "\n", { trimempty = true })
+    table.sort(out)
+    T.eq(out, { "./.github/b.md", "./a.md" })
+  end
   T.eq(pickers.search_opts(nil), nil)
   T.eq(pickers.search_opts({}), nil)
   T.eq(pickers.search_opts({ root = root .. "/does-not-exist" }), nil)
