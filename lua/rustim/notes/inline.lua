@@ -2,8 +2,9 @@
 -- bytes and every end is exclusive.
 local M = {}
 
--- A note can hold a minified blob on one line; parsing it would stall the editor.
-M.MAX_LINE = 4096
+-- A note can hold a very long paragraph on one line; linear scanning handles up
+-- to 64 KiB safely while still capping pathological single-line blobs.
+M.MAX_LINE = 65536
 
 local BACKSLASH = 92
 
@@ -33,8 +34,18 @@ function M.in_code(spans, col)
   return false
 end
 
-local function in_any(spans, col)
-  for i = 1, #spans do
+local function by_start(a, b)
+  return a.s < b.s
+end
+
+-- Small unsorted lists are scanned directly to avoid allocating and sorting
+-- merged copies on ordinary note lines.
+local function in_list(spans, col)
+  local n = #spans
+  if n == 0 then
+    return false
+  end
+  for i = 1, n do
     local span = spans[i]
     if col >= span.s and col < span.e then
       return true
@@ -43,18 +54,126 @@ local function in_any(spans, col)
   return false
 end
 
+-- Requires `spans` to be sorted by `s` and disjoint when `#spans > 8`.
+local function in_any(spans, col)
+  local n = #spans
+  if n == 0 then
+    return false
+  end
+  if n <= 8 then
+    return in_list(spans, col)
+  end
+  local lo, hi = 1, n
+  while lo <= hi do
+    local mid = math.floor((lo + hi) * 0.5)
+    local span = spans[mid]
+    if col < span.s then
+      hi = mid - 1
+    elseif col >= span.e then
+      lo = mid + 1
+    else
+      return true
+    end
+  end
+  return false
+end
+
+-- Returns a sorted list of disjoint { s, e } ranges when `n > 8`, leaving small
+-- arrays unsorted for linear scanning with no allocation overhead.
+local function prepare_ranges(ranges)
+  local n = #ranges
+  if n <= 8 then
+    return ranges
+  end
+  local ordered = true
+  for i = 2, n do
+    if ranges[i].s <= ranges[i - 1].e then
+      ordered = false
+      break
+    end
+  end
+  if ordered then
+    return ranges
+  end
+  local copy = {}
+  for i = 1, n do
+    copy[i] = { s = ranges[i].s, e = ranges[i].e }
+  end
+  table.sort(copy, by_start)
+  local merged = { copy[1] }
+  local m = 1
+  for i = 2, n do
+    local r = copy[i]
+    if r.s <= merged[m].e then
+      if r.e > merged[m].e then
+        merged[m].e = r.e
+      end
+    else
+      m = m + 1
+      merged[m] = r
+    end
+  end
+  return merged
+end
+
+-- Indexes all backtick runs by length once after a miss, so hostile lines with
+-- hundreds of distinct unclosed run lengths do not rescan the tail repeatedly.
+local function build_backtick_index(line)
+  local by_len = {}
+  local pos = 1
+  while true do
+    local first, last = line:find("`+", pos)
+    if not first then
+      return { by_len = by_len, ptrs = {} }
+    end
+    local length = last - first + 1
+    local list = by_len[length]
+    if not list then
+      list = {}
+      by_len[length] = list
+    end
+    list[#list + 1] = { first, last }
+    pos = last + 1
+  end
+end
+
 -- A closing run must be exactly as long as the opening one. Backslashes are
 -- literal inside code, so they are deliberately not considered here.
-local function closing_run(line, from, length)
+local function closing_run(line, from, length, bt_ref)
+  local bt = bt_ref[1]
+  if bt then
+    local list = bt.by_len[length]
+    if not list then
+      return nil
+    end
+    local p = bt.ptrs[length] or 1
+    while p <= #list and list[p][1] < from do
+      p = p + 1
+    end
+    bt.ptrs[length] = p
+    local hit = list[p]
+    if hit then
+      return hit[1], hit[2]
+    end
+    return nil
+  end
+  local pos = from
+  local misses = 0
   while true do
-    local first, last = line:find("`+", from)
+    local first, last = line:find("`+", pos)
     if not first then
+      bt_ref[1] = build_backtick_index(line)
       return nil
     end
     if last - first + 1 == length then
       return first, last
     end
-    from = last + 1
+    misses = misses + 1
+    if misses > 8 then
+      bt_ref[1] = build_backtick_index(line)
+      return closing_run(line, last + 1, length, bt_ref)
+    end
+    pos = last + 1
   end
 end
 
@@ -83,17 +202,6 @@ local function next_comment(line, from, percent_comments)
   return html, HTML_COMMENT
 end
 
--- True if byte `col` is part of an address. A range that starts inside a comment
--- or code span was read from hidden text and protects nothing.
-local function in_address(destinations, spans, col)
-  for _, range in ipairs(destinations) do
-    if col >= range.s and col < range.e and not in_any(spans, range.s) then
-      return true
-    end
-  end
-  return false
-end
-
 -- Code spans and, if `destinations` is given, one-line comments: the constructs
 -- whose content is not parsed. They share one pass because whichever opens first
 -- swallows the delimiters of the others. No comment opens in an address.
@@ -102,20 +210,57 @@ local function opaque_spans(line, destinations, percent_comments)
   if not has_code and not destinations then
     return {}
   end
+  local sorted_dests
+  if destinations and #destinations > 0 then
+    sorted_dests = {}
+    for i = 1, #destinations do
+      sorted_dests[i] = destinations[i]
+    end
+    table.sort(sorted_dests, by_start)
+  end
+  local di, max_active_e = 1, -1
+  local html_at = destinations ~= nil and line:find(HTML_COMMENT.open, 1, true) or nil
+  local pct_at = (destinations ~= nil and percent_comments) and line:find(PERCENT_COMMENT.open, 1, true) or nil
+  local bt_ref
   local spans = {}
   local from = 1
+  local first, last
+
   while true do
-    local first, last
-    if has_code then
+    if has_code and (not last or last < from) then
       first, last = line:find("`+", from)
+      if not first then
+        has_code = false
+      end
+    end
+    if html_at and html_at < from then
+      html_at = line:find(HTML_COMMENT.open, from, true)
+    end
+    if pct_at and pct_at < from then
+      pct_at = line:find(PERCENT_COMMENT.open, from, true)
     end
     local at, syntax
-    if destinations then
-      at, syntax = next_comment(line, from, percent_comments)
+    if pct_at and (not html_at or pct_at < html_at) then
+      at, syntax = pct_at, PERCENT_COMMENT
+    elseif html_at then
+      at, syntax = html_at, HTML_COMMENT
     end
     if at and (not first or at < first) then
       local col = at - 1
-      if M.is_escaped(line, col) or in_address(destinations, spans, col) then
+      local protected = false
+      if sorted_dests then
+        -- Destinations are processed once in start order; any opaque span covering
+        -- `range.s` starts at or before `range.s <= col` and so is already in `spans`.
+        while di <= #sorted_dests and sorted_dests[di].s <= col do
+          local range = sorted_dests[di]
+          di = di + 1
+          if range.e > max_active_e and not in_any(spans, range.s) then
+            max_active_e = range.e
+          end
+        end
+        protected = col < max_active_e
+      end
+      if M.is_escaped(line, col) or protected then
         from = at + 1
       else
         -- Searching from two bytes in lets `<!-->` close itself, as in HTML.
@@ -131,6 +276,12 @@ local function opaque_spans(line, destinations, percent_comments)
           }
           from = close_last + 1
         else
+          -- No closer exists anywhere past `at + 2`, so later openers cannot close.
+          if syntax == HTML_COMMENT then
+            html_at = nil
+          else
+            pct_at = nil
+          end
           from = at + syntax.unclosed_skip
         end
       end
@@ -144,7 +295,19 @@ local function opaque_spans(line, destinations, percent_comments)
       end
       local length = last - first + 1
       if length > 0 then
-        local close_first, close_last = closing_run(line, from, length)
+        local close_first, close_last
+        if bt_ref then
+          close_first, close_last = closing_run(line, from, length, bt_ref)
+        else
+          -- Fast path for the common case where the first run closes immediately.
+          local f, l = line:find("`+", from)
+          if f and l - f + 1 == length then
+            close_first, close_last = f, l
+          elseif f then
+            bt_ref = {}
+            close_first, close_last = closing_run(line, from, length, bt_ref)
+          end
+        end
         if close_first then
           local inner_s, inner_e = trim_padding(line, last, close_first - 1)
           spans[#spans + 1] = {
@@ -236,34 +399,25 @@ local function skip_blanks(line, i)
   return line:match("^[ \t]*()", i)
 end
 
--- Returns the raw destination starting at 1-based `i` and the index after it.
-local function destination(line, i)
+-- Precomputes matching parentheses within one maximal non-blank, non-control
+-- chunk so repeated unclosed `[a](` sequences do not rescan the same bytes.
+local function scan_dest_chunk(line, start)
   local len = #line
-  if line:byte(i) == 60 then -- "<"
-    local j = i + 1
-    while j <= len do
-      local b = line:byte(j)
-      if b == 62 then -- ">"
-        return line:sub(i + 1, j - 1), j + 1
-      elseif b == 60 then -- "<"
-        return nil
-      end
-      j = j + (b == BACKSLASH and 2 or 1)
-    end
-    return nil
-  end
-
-  local depth, j = 0, i
+  local j = start
+  local match, stack = {}, {}
   while j <= len do
     local b = line:byte(j)
     -- Matches Lua's `[%s%c]` for ASCII bytes without allocating a 1-byte string.
-    if b <= 32 or b == 127 or (b == 41 and depth == 0) then
+    if b <= 32 or b == 127 then
       break
     end
     if b == 40 then -- "("
-      depth = depth + 1
+      stack[#stack + 1] = j
     elseif b == 41 then -- ")"
-      depth = depth - 1
+      local open = table.remove(stack)
+      if open then
+        match[open] = j
+      end
     end
     if b == BACKSLASH and line:find("^\\%p", j) then
       j = j + 2
@@ -271,18 +425,111 @@ local function destination(line, i)
       j = j + 1
     end
   end
-  if depth ~= 0 then
-    return nil
+  return j, match
+end
+
+-- Returns the end index (1-based, exclusive) of a non-angle destination starting
+-- at `i`, memoizing depth-0 stops so sibling `(x)` pairs stay linear overall.
+local function non_angle_stop(line, i, ctx)
+  if i >= ctx.chunk_stop then
+    ctx.chunk_stop, ctx.match = scan_dest_chunk(line, i)
+    ctx.dest_end = {}
   end
-  return line:sub(i, j - 1), j
+  local dest_end = ctx.dest_end
+  local cached = dest_end[i]
+  if cached ~= nil then
+    return cached or nil
+  end
+  local match, stop = ctx.match, ctx.chunk_stop
+  local visited = {}
+  local j = i
+  local res = stop
+  while j < stop do
+    cached = dest_end[j]
+    if cached ~= nil then
+      res = cached or nil
+      break
+    end
+    visited[#visited + 1] = j
+    local b = line:byte(j)
+    if b == 41 then -- ")"
+      res = j
+      break
+    elseif b == 40 then -- "("
+      local close = match[j]
+      if not close then
+        res = nil
+        break
+      end
+      j = close + 1
+    elseif b == BACKSLASH and line:find("^\\%p", j) then
+      j = j + 2
+    else
+      j = j + 1
+    end
+  end
+  local val = res or false
+  for k = 1, #visited do
+    dest_end[visited[k]] = val
+  end
+  return res
+end
+
+-- Returns the raw destination starting at 1-based `i`, the index after it,
+-- and the (lazily created) paren memo context.
+local function destination(line, i, ctx)
+  local len = #line
+  if line:byte(i) == 60 then -- "<"
+    local j = i + 1
+    while j <= len do
+      local b = line:byte(j)
+      if b == 62 then -- ">"
+        return line:sub(i + 1, j - 1), j + 1, ctx
+      elseif b == 60 then -- "<"
+        return nil, nil, ctx
+      end
+      j = j + (b == BACKSLASH and 2 or 1)
+    end
+    return nil, nil, ctx
+  end
+
+  if not ctx then
+    -- Fast path avoids allocating paren/memo tables on normal destinations
+    -- that contain no nested `(`.
+    local j = i
+    while j <= len do
+      local b = line:byte(j)
+      if b <= 32 or b == 127 or b == 41 then
+        return line:sub(i, j - 1), j, nil
+      end
+      if b == 40 then -- "("
+        ctx = { chunk_stop = 0, match = nil, dest_end = nil }
+        break
+      end
+      if b == BACKSLASH and line:find("^\\%p", j) then
+        j = j + 2
+      else
+        j = j + 1
+      end
+    end
+    if not ctx then
+      return line:sub(i, j - 1), j, nil
+    end
+  end
+  local stop = non_angle_stop(line, i, ctx)
+  if not stop then
+    return nil, nil, ctx
+  end
+  return line:sub(i, stop - 1), stop, ctx
 end
 
 -- Parses `(destination "title")` with its `(` at 1-based `open`. Returns the
--- destination and the 0-based end of the closing parenthesis.
-local function link_tail(line, open, opaque)
-  local dest, i = destination(line, skip_blanks(line, open + 1))
+-- destination, the 0-based end of the closing parenthesis, and the memo context.
+local function link_tail(line, open, opaque, ctx)
+  local dest, i
+  dest, i, ctx = destination(line, skip_blanks(line, open + 1), ctx)
   if not dest then
-    return nil
+    return nil, nil, ctx
   end
 
   local after = skip_blanks(line, i)
@@ -293,15 +540,15 @@ local function link_tail(line, open, opaque)
       j = j + (line:sub(j, j) == "\\" and 2 or 1)
     end
     if j > #line then
-      return nil
+      return nil, nil, ctx
     end
     after = skip_blanks(line, j + 1)
   end
 
   if line:sub(after, after) ~= ")" or in_any(opaque, after - 1) then
-    return nil
+    return nil, nil, ctx
   end
-  return dest, after
+  return dest, after, ctx
 end
 
 local function split_destination(dest)
@@ -330,6 +577,8 @@ local function add_links(line, opaque, wikis, spans)
     return
   end
   local openers = {}
+  local link_gen = 0
+  local dest_ctx
   local from = 1
   while true do
     local at = line:find("[%[%]]", from)
@@ -344,11 +593,13 @@ local function add_links(line, opaque, wikis, spans)
           and line:byte(col) == BANG
           and not M.is_escaped(line, col - 1)
           and not in_any(opaque, col - 1)
-        openers[#openers + 1] = { col = col, image = image }
+        openers[#openers + 1] = { col = col, image = image, gen = link_gen }
       else
         local opener = table.remove(openers)
-        if opener and not opener.dead and line:byte(at + 1) == 40 then -- "("
-          local dest, close = link_tail(line, at + 1, opaque)
+        local live = opener and (opener.image or opener.gen == link_gen)
+        if live and line:byte(at + 1) == 40 then -- "("
+          local dest, close
+          dest, close, dest_ctx = link_tail(line, at + 1, opaque, dest_ctx)
           local target, anchor
           if dest then
             target, anchor = split_destination(dest)
@@ -364,11 +615,10 @@ local function add_links(line, opaque, wikis, spans)
               anchor = anchor,
             }
             from = close + 1
-            -- Links do not nest: the innermost wins. Images may sit in a link.
+            -- Links do not nest: bumping the generation invalidates all outer
+            -- non-image openers in O(1), while images may still sit in a link.
             if not opener.image then
-              for _, outer in ipairs(openers) do
-                outer.dead = not outer.image
-              end
+              link_gen = link_gen + 1
             end
           end
         end
@@ -454,8 +704,9 @@ local function links_and_urls(line, profile, opaque)
   add_links(line, opaque, wikis, links)
   local taken = links
   if #wikis > 0 then
-    taken = append(append({}, links), wikis)
+    taken = #links > 0 and append(append({}, links), wikis) or wikis
   end
+  taken = prepare_ranges(taken)
   add_urls(line, opaque, taken, urls)
   return wikis, links, urls
 end
@@ -463,14 +714,21 @@ end
 -- The byte ranges that are an address and not visible text.
 local function destination_ranges(wikis, links, urls)
   local ranges = {}
-  for _, span in ipairs(wikis) do
-    ranges[#ranges + 1] = { s = span.s, e = span.alias and span.inner_s or span.e }
+  local n = 0
+  for i = 1, #wikis do
+    local span = wikis[i]
+    n = n + 1
+    ranges[n] = { s = span.s, e = span.alias and span.inner_s or span.e }
   end
-  for _, span in ipairs(links) do
-    ranges[#ranges + 1] = { s = span.inner_e, e = span.e }
+  for i = 1, #links do
+    local span = links[i]
+    n = n + 1
+    ranges[n] = { s = span.inner_e, e = span.e }
   end
-  for _, span in ipairs(urls) do
-    ranges[#ranges + 1] = { s = span.inner_s, e = span.inner_e }
+  for i = 1, #urls do
+    local span = urls[i]
+    n = n + 1
+    ranges[n] = { s = span.inner_s, e = span.inner_e }
   end
   return ranges
 end
@@ -540,18 +798,34 @@ local function add_marks(line, hidden, spans)
   end
 end
 
+local function is_block_id_byte(b)
+  return (b >= 48 and b <= 57) or (b >= 65 and b <= 90) or (b >= 97 and b <= 122) or b == 45
+end
+
 local function add_block_id(line, opaque, spans)
   if not line:find("^", 1, true) then
     return
   end
-  local at, name = line:match("()%^([A-Za-z0-9%-]+)[ \t]*$")
-  if not at then
+  local stop = #line
+  while stop > 0 do
+    local b = line:byte(stop)
+    if b ~= 32 and b ~= 9 then
+      break
+    end
+    stop = stop - 1
+  end
+  local j = stop
+  while j > 0 and is_block_id_byte(line:byte(j)) do
+    j = j - 1
+  end
+  if j == stop or j == 0 or line:byte(j) ~= 94 then -- "^"
     return
   end
-  local s = at - 1
-  if (s == 0 or line:sub(s, s):find("^[ \t]")) and not in_any(opaque, s) then
-    local e = s + 1 + #name
-    spans[#spans + 1] = { kind = "blockid", s = s, e = e, inner_s = s, inner_e = e, name = name }
+  local s = j - 1
+  local prev = s > 0 and line:byte(s)
+  if (not prev or prev == 32 or prev == 9) and not in_any(opaque, s) then
+    local name = line:sub(j + 1, stop)
+    spans[#spans + 1] = { kind = "blockid", s = s, e = stop, inner_s = s, inner_e = stop, name = name }
   end
 end
 
@@ -652,46 +926,74 @@ local function pairs_with(opener, closer)
   return not (either_way and (opener.length + closer.length) % 3 == 0 and opener.length % 3 ~= 0)
 end
 
--- Matches `run` against the openers on `stack`, then keeps what is left of it
--- as an opener. Openers take from their inner end and closers from theirs, so
--- that `***x***` nests emphasis around strong.
-local function match_run(stack, run, spans)
-  local i = #stack
-  while run.can_close and run.s < run.e and i > 0 do
-    local opener = stack[i]
-    if pairs_with(opener, run) then
-      local double = opener.e - opener.s >= 2 and run.e - run.s >= 2
-      local width = double and 2 or 1
-      local kind = run.char == "~" and "strike" or double and "strong" or "emph"
-      spans[#spans + 1] = { kind = kind, s = opener.e - width, e = run.s + width, inner_s = opener.e, inner_e = run.s }
-      opener.e = opener.e - width
-      run.s = run.s + width
-      -- Openers inside the new span can no longer close without crossing it.
-      for above = #stack, i + 1, -1 do
-        stack[above] = nil
-      end
-      if opener.s == opener.e then
-        stack[i] = nil
-        i = i - 1
-      end
-    else
-      i = i - 1
-    end
-  end
-  if run.can_open and run.s < run.e then
-    stack[#stack + 1] = run
-  end
+-- Key for the CommonMark `openers_bottom` table: pairing depends only on the
+-- closer's character, length mod 3, and whether it can also open.
+local function closer_key(run)
+  local base = run.char == "*" and 0 or run.char == "_" and 6 or 12
+  return base + (run.length % 3) * 2 + (run.can_open and 1 or 0)
 end
 
--- The start of the innermost link or wiki link around byte `col`, or -1.
-local function enclosing(containers, col)
-  local start = -1
-  for _, span in ipairs(containers) do
-    if col >= span.s and col < span.e and span.s > start then
-      start = span.s
+-- Matches `run` against the openers on `stack`, then keeps what is left of it
+-- as an opener. Openers take from their inner end and closers from theirs, so
+-- that `***x***` nests emphasis around strong. `bottoms` is allocated lazily
+-- when a closer fails to match so normal lines avoid per-scope overhead.
+local function match_run(stack, bottoms, run, spans)
+  if run.can_close and run.s < run.e then
+    local key
+    local bottom = 0
+    if bottoms then
+      key = closer_key(run)
+      bottom = bottoms[key] or 0
     end
+    local i = #stack
+    local stack_len = i
+    while run.s < run.e and i > bottom do
+      local opener = stack[i]
+      if pairs_with(opener, run) then
+        local double = opener.e - opener.s >= 2 and run.e - run.s >= 2
+        local width = double and 2 or 1
+        local kind = run.char == "~" and "strike" or double and "strong" or "emph"
+        spans[#spans + 1] = { kind = kind, s = opener.e - width, e = run.s + width, inner_s = opener.e, inner_e = run.s }
+        opener.e = opener.e - width
+        run.s = run.s + width
+        -- Openers inside the new span can no longer close without crossing it.
+        for above = stack_len, i + 1, -1 do
+          stack[above] = nil
+        end
+        if opener.s == opener.e then
+          stack[i] = nil
+          i = i - 1
+        end
+        stack_len = i
+        if bottoms then
+          for k, b in pairs(bottoms) do
+            if b > stack_len then
+              bottoms[k] = stack_len
+            end
+          end
+          if bottom > stack_len then
+            bottom = stack_len
+          end
+        end
+      else
+        i = i - 1
+      end
+    end
+    if run.s < run.e and stack_len > 0 then
+      if not bottoms then
+        bottoms = {}
+        key = closer_key(run)
+      end
+      bottoms[key] = stack_len
+    end
+    if run.can_open and run.s < run.e then
+      stack[stack_len + 1] = run
+    end
+    return bottoms
+  elseif run.can_open and run.s < run.e then
+    stack[#stack + 1] = run
   end
-  return start
+  return bottoms
 end
 
 -- Strong, emphasis and strike. Each link has its own stack of openers, so that
@@ -700,7 +1002,24 @@ local function add_emphasis(line, hidden, containers, spans)
   if not (line:find("*", 1, true) or line:find("_", 1, true) or line:find("~~", 1, true)) then
     return
   end
-  local stacks = {}
+  local n = #containers
+  local ci, active
+  if n > 8 then
+    for i = 2, n do
+      if containers[i].s < containers[i - 1].s then
+        local sorted = {}
+        for j = 1, n do
+          sorted[j] = containers[j]
+        end
+        table.sort(sorted, by_start)
+        containers = sorted
+        break
+      end
+    end
+    ci, active = 1, {}
+  end
+
+  local stacks, bottoms_by_scope = {}, nil
   local from = 1
   while true do
     local at = line:find("[*_~]", from)
@@ -710,9 +1029,39 @@ local function add_emphasis(line, hidden, containers, spans)
     local run
     run, from = delimiter_run(line, at, hidden)
     if run then
-      local scope = enclosing(containers, run.s)
-      stacks[scope] = stacks[scope] or {}
-      match_run(stacks[scope], run, spans)
+      local col = run.s
+      local scope = -1
+      if n <= 8 then
+        for i = 1, n do
+          local span = containers[i]
+          if col >= span.s and col < span.e and span.s > scope then
+            scope = span.s
+          end
+        end
+      else
+        while ci <= n and containers[ci].s <= col do
+          active[#active + 1] = containers[ci]
+          ci = ci + 1
+        end
+        while #active > 0 and active[#active].e <= col do
+          active[#active] = nil
+        end
+        local top = active[#active]
+        if top then
+          scope = top.s
+        end
+      end
+      local stack = stacks[scope]
+      if not stack then
+        stack = {}
+        stacks[scope] = stack
+      end
+      local bottoms = bottoms_by_scope and bottoms_by_scope[scope] or nil
+      local new_bottoms = match_run(stack, bottoms, run, spans)
+      if new_bottoms and not bottoms then
+        bottoms_by_scope = bottoms_by_scope or {}
+        bottoms_by_scope[scope] = new_bottoms
+      end
     end
   end
 end
@@ -722,12 +1071,14 @@ end
 -- bytes, so lines without them need no further scanning.
 local MAYBE_INLINE = "[`%[<#:=^*_~%%]"
 
+local EMPTY = {}
+
 local function parse_line(line, profile)
   if #line == 0 or not line:find(MAYBE_INLINE) then
     return {}
   end
 
-  local opaque = line:find("`", 1, true) and opaque_spans(line) or {}
+  local opaque = line:find("`", 1, true) and opaque_spans(line) or EMPTY
   local wikis, links, urls = links_and_urls(line, profile, opaque)
   -- Comments and destinations depend on each other, so the destinations are
   -- found without comments first and the line is then parsed around them.
@@ -742,7 +1093,7 @@ local function parse_line(line, profile)
   append(spans, links)
   append(spans, urls)
 
-  local hidden = append(destination_ranges(wikis, links, urls), opaque)
+  local hidden = prepare_ranges(append(destination_ranges(wikis, links, urls), opaque))
   -- Tag and emoji names may hold `_`, which must not act as a delimiter.
   local words = {}
   if profile.tags then
@@ -751,7 +1102,9 @@ local function parse_line(line, profile)
   if profile.emoji then
     add_emoji(line, hidden, words)
   end
-  append(spans, words)
+  if #words > 0 then
+    append(spans, words)
+  end
   if profile.mark then
     add_marks(line, hidden, spans)
   end
@@ -759,15 +1112,13 @@ local function parse_line(line, profile)
     add_block_id(line, opaque, spans)
   end
   if #words > 0 then
-    append(hidden, words)
+    hidden = prepare_ranges(append(hidden, words))
   end
-  local containers = #wikis > 0 and append(append({}, wikis), links) or links
+  local containers = #wikis > 0 and (#links > 0 and append(append({}, wikis), links) or wikis) or links
   add_emphasis(line, hidden, containers, spans)
 
   if #spans > 1 then
-    table.sort(spans, function(a, b)
-      return a.s < b.s
-    end)
+    table.sort(spans, by_start)
   end
   return spans
 end

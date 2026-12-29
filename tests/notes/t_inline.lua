@@ -56,10 +56,9 @@ T.test("a backslash does not escape the closing backtick", function()
 end)
 
 T.test("a line over MAX_LINE bytes is not parsed", function()
-  T.eq(inline.MAX_LINE, 4096)
-  T.eq(scan("`a`" .. string.rep("x", 4997)), {})
-  T.eq(scan("`a`" .. string.rep("x", 4094)), {})
-  T.eq(scan("`a`" .. string.rep("x", 4093)), { code(0, 3, 1, 2) })
+  T.eq(inline.MAX_LINE, 65536)
+  T.eq(scan("`a`" .. string.rep("x", 65534)), {})
+  T.eq(scan("`a`" .. string.rep("x", 65533)), { code(0, 3, 1, 2) })
 end)
 
 T.test("is_escaped counts the backslashes before a byte", function()
@@ -565,5 +564,70 @@ T.test("early exits return nothing on plain prose and partial triggers", functio
     for _, prof in ipairs({ flavor.profiles.obsidian, flavor.profiles.gfm, {} }) do
       T.eq(inline.scan(line, prof), {}, line)
     end
+  end
+end)
+
+T.test("a long paragraph over 4096 bytes still reports its wikilinks", function()
+  local prefix = string.rep("word ", 900)
+  local line = prefix .. "[[b]]"
+  T.eq(inline.scan(line, flavor.profiles.obsidian), {
+    { kind = "wiki", s = #prefix, e = #prefix + 5, inner_s = #prefix + 2, inner_e = #prefix + 3, target = "b" },
+  })
+end)
+
+T.test("hostile 64 KiB lines of each opener stay under 50 ms", function()
+  local max = inline.MAX_LINE
+  local function fit(s)
+    return #s > max and s:sub(1, max) or s
+  end
+  local inc_ticks = {}
+  local len = 0
+  for i = 1, 400 do
+    local chunk = string.rep("`", i) .. " "
+    if len + #chunk > max then
+      break
+    end
+    inc_ticks[#inc_ticks + 1] = chunk
+    len = len + #chunk
+  end
+
+  local cases = {
+    { "backtick-increasing", table.concat(inc_ticks), flavor.profiles.obsidian },
+    { "backtick-closed", fit(string.rep("`a` ", 16384)), flavor.profiles.obsidian },
+    { "html-comment-unclosed", fit(string.rep("<!-- ", 13107)), flavor.profiles.obsidian },
+    { "html-comment-with-links", fit(string.rep("[a](b) ", 4600) .. string.rep("<!-- ", 6500)), flavor.profiles.obsidian },
+    { "percent-unclosed", fit(string.rep("%%%", 21845)), flavor.profiles.obsidian },
+    { "percent-with-links", fit(string.rep("[a](b) ", 4600) .. string.rep("%% ", 10000)), flavor.profiles.obsidian },
+    { "wiki-open", fit(string.rep("[[", 32768)), flavor.profiles.obsidian },
+    { "wiki-embed-open", fit(string.rep("![[", 21845)), flavor.profiles.obsidian },
+    { "wiki-after-code", fit(string.rep("`a` ", 8192) .. string.rep("[[b]] ", 5460)), flavor.profiles.obsidian },
+    { "link-unclosed", fit(string.rep("[a](", 16384)), flavor.profiles.obsidian },
+    { "link-sibling-parens", fit("[a](" .. string.rep("[a](x)", 10900)), flavor.profiles.obsidian },
+    { "link-nested-parens", fit(string.rep("[a]((", 13107)), flavor.profiles.obsidian },
+    { "link-angle", fit(string.rep("[a](<", 13107)), flavor.profiles.obsidian },
+    { "link-title", fit(string.rep('[a](x "', 9362)), flavor.profiles.obsidian },
+    { "link-outer-brackets", fit(string.rep("[", 30000) .. string.rep("[a](b)", 5922)), flavor.profiles.obsidian },
+    { "image-unclosed", fit(string.rep("![a](", 13107)), flavor.profiles.obsidian },
+    { "url-http", fit(string.rep("http://", 9362)), flavor.profiles.obsidian },
+    { "url-dots", fit("http://" .. string.rep(".", 65500)), flavor.profiles.obsidian },
+    { "tag-many", fit(string.rep("#a ", 21845)), flavor.profiles.obsidian },
+    { "tag-after-code", fit(string.rep("`a` ", 8192) .. string.rep("#t ", 10922)), flavor.profiles.obsidian },
+    { "mark-unclosed", fit(string.rep("== ", 21845)), flavor.profiles.obsidian },
+    { "mark-many", fit(string.rep("==a== ", 10922)), flavor.profiles.obsidian },
+    { "blockid-carets", fit(string.rep("^", 65536)), flavor.profiles.obsidian },
+    { "emph-rule-of-3", fit(string.rep(" **a", 8192) .. string.rep("a* ", 8192)), flavor.profiles.obsidian },
+    { "emph-cross-delim", fit(string.rep(" _a", 10922) .. string.rep("a* ", 10922)), flavor.profiles.obsidian },
+    { "strike-and-emph", fit(string.rep(" ~~a", 8192) .. string.rep("a* ", 8192)), flavor.profiles.obsidian },
+    { "emph-in-links", fit(string.rep("[a](b)", 5461) .. string.rep("*", 32768)), flavor.profiles.obsidian },
+    { "emoji-digits", fit(string.rep(":1", 32768)), flavor.profiles.gfm },
+    { "backslash-run", string.rep("\\", 65535) .. "*", flavor.profiles.obsidian },
+  }
+
+  for _, case in ipairs(cases) do
+    local name, line, prof = case[1], case[2], case[3]
+    local start = vim.uv.hrtime()
+    inline.scan(line, prof)
+    local elapsed_ms = (vim.uv.hrtime() - start) / 1e6
+    assert(elapsed_ms < 50, string.format("%s (%d bytes) took %.1f ms", name, #line, elapsed_ms))
   end
 end)

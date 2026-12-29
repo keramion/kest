@@ -1040,7 +1040,8 @@ local function property(src, row, colon, stop, need_value)
   for _, item in ipairs(items) do
     item.row = item.row or row
   end
-  return items, need_value and (value or raw_value(src, row, from, stop)) or nil
+  local used_raw = value == nil
+  return items, need_value and (value or raw_value(src, row, from, stop)) or nil, used_raw
 end
 
 local LIST_KEYS = { tags = "tags", tag = "tags", aliases = "aliases", alias = "aliases" }
@@ -1067,7 +1068,68 @@ local function add_tags(doc, line, row, item)
   end
 end
 
-local function read_frontmatter(src, stop, doc)
+-- Extracts wikilinks and embeds from a raw frontmatter value slice, shifting
+-- byte columns back to the full line so backlinks and rename edit in place.
+local function add_frontmatter_links(doc, profile, line, row, from, to)
+  local slice = line:sub(from, to)
+  if not slice:find("[[", 1, true) then
+    return
+  end
+  local offset = from - 1
+  local line_idx = row - 1
+  for _, span in ipairs(inline.scan(slice, profile)) do
+    if span.kind == "wiki" or span.kind == "embed" then
+      span.s = span.s + offset
+      span.e = span.e + offset
+      span.inner_s = span.inner_s + offset
+      span.inner_e = span.inner_e + offset
+      span.line = line_idx
+      doc.links[#doc.links + 1] = span
+    end
+  end
+end
+
+-- End column (1-based inclusive) of `line` from `from` before an unquoted YAML
+-- comment (`[ \t]#` followed by blank or end of line), or nil if all comment.
+local function yaml_value_end(line, from)
+  local len = #line
+  local i = first_nonblank(line, from)
+  if i > len or is_blank_or_comment(line, i) then
+    return nil
+  end
+  local quote
+  while i <= len do
+    local b = line:byte(i)
+    if quote then
+      if quote == QUOTE and b == 92 then
+        i = i + 2
+      elseif b == quote then
+        if quote == APOSTROPHE and line:byte(i + 1) == APOSTROPHE then
+          i = i + 2
+        else
+          quote = nil
+          i = i + 1
+        end
+      else
+        i = i + 1
+      end
+    elseif b == QUOTE or b == APOSTROPHE then
+      quote = b
+      i = i + 1
+    elseif (b == SPACE or b == TAB) and line:byte(i + 1) == HASH then
+      local after = line:byte(i + 2)
+      if not after or after == SPACE or after == TAB then
+        return i - 1
+      end
+      i = i + 1
+    else
+      i = i + 1
+    end
+  end
+  return len
+end
+
+local function read_frontmatter(src, stop, doc, profile)
   local row = 2
   while row < stop do
     local line = src[row]
@@ -1096,9 +1158,27 @@ local function read_frontmatter(src, stop, doc)
       end
 
       local list_key = LIST_KEYS[key]
-      local items, value = property(src, row, colon, last, list_key == nil)
+      local items, value, used_raw = property(src, row, colon, last, list_key == nil)
       if not list_key then
         doc.props[key] = value
+        if profile.wikilinks then
+          if not used_raw then
+            for _, item in ipairs(items) do
+              add_frontmatter_links(doc, profile, src[item.row], item.row, item.from, item.to)
+            end
+          else
+            for r = row, last do
+              local rline = src[r]
+              if rline:find("[[", r == row and colon + 1 or 1, true) then
+                local start = r == row and colon + 1 or 1
+                local finish = yaml_value_end(rline, start)
+                if finish then
+                  add_frontmatter_links(doc, profile, rline, r, start, finish)
+                end
+              end
+            end
+          end
+        end
       else
         doc.props[list_key] = doc.props[list_key] or {}
         for _, item in ipairs(items) do
@@ -1126,7 +1206,7 @@ function M.document(src, profile)
 
   local front_end = frontmatter_end(src)
   if front_end then
-    read_frontmatter(src, front_end, doc)
+    read_frontmatter(src, front_end, doc, profile)
   end
 
   -- Step directly with private reusable `state` and `scratch` tables without

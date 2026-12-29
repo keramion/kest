@@ -533,3 +533,46 @@ T.test("reload rechecks HOME exclusion even after a build succeeded", function()
   end)
   T.eq(ix.docs["a.md"], nil)
 end)
+
+T.test("a note with a line over MAX_LINE is counted in skipped once", function()
+  local inline = require("rustim.notes.inline")
+  local long = string.rep("x", inline.MAX_LINE + 1)
+  local ix, root = built({ ["long.md"] = long .. "\n[[other]]\n", ["other.md"] = "b\n" })
+  T.eq(ix.skipped, 1)
+  T.eq(ix.docs["long.md"] ~= nil, true)
+  T.eq(#ix.docs["long.md"].links, 1)
+
+  ix:reload("long.md")
+  T.eq(ix.skipped, 1)
+
+  write(root .. "/long.md", "short\n")
+  ix:reload("long.md")
+  T.eq(ix.skipped, 0)
+
+  write(root .. "/long.md", long .. "\n")
+  ix:reload("long.md")
+  T.eq(ix.skipped, 1)
+
+  write(root .. "/long.md", string.rep("a", index.MAX_BYTES + 1))
+  ix:reload("long.md")
+  T.eq(ix.skipped, 1)
+
+  assert(uv.fs_unlink(root .. "/long.md"))
+  ix:reload("long.md")
+  T.eq(ix.skipped, 0)
+end)
+
+T.test("rename updates a wikilink on a line longer than 4096 bytes (A1)", function()
+  local root = T.vault({
+    ["a.md"] = string.rep("word ", 900) .. "[[b]]\n",
+    ["b.md"] = "b\n",
+  })
+  local ix = index.new(root, "obsidian")
+  T.eq(build(ix), 1)
+  local R = require("rustim.notes.rename")
+  local res = R.apply(ix, assert(R.plan(ix, { kind = "note", from = "b.md", to = "c.md" })))
+  T.eq(res.failed, {})
+  local content = io.open(root .. "/a.md"):read("*a")
+  T.eq(content:find("[[b]]", 1, true), nil)
+  T.eq(content:find("[[c]]", 1, true) ~= nil, true)
+end)
