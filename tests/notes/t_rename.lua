@@ -1310,6 +1310,28 @@ T.test("ui declines note rename without changing disk, buffer, or quickfix list"
   vim.api.nvim_buf_delete(buf, { force = true })
 end)
 
+T.test("ui names unsaved notes instead of asking to confirm", function()
+  local ix, root = build_ix({ ["old.md"] = "Body text.\n", ["ref.md"] = "See [[old]].\n" }, "obsidian")
+  local ref = vim.fn.bufadd(root .. "/ref.md")
+  vim.fn.bufload(ref)
+  vim.api.nvim_buf_set_lines(ref, -1, -1, false, { "unsaved" })
+  local buf = vim.fn.bufadd(root .. "/old.md")
+  vim.fn.bufload(buf)
+
+  local prompts = 0
+  with_ui_input(function(_, on_confirm)
+    prompts = prompts + 1
+    on_confirm("new.md")
+  end, function(notices)
+    rename.ui({ ix = ix, rel = "old.md", buf = buf })
+    T.eq(prompts, 1)
+    T.eq(notices[#notices].msg, "notes: save these notes first: ref.md")
+  end)
+  assert(vim.uv.fs_lstat(root .. "/old.md"), "the note was moved")
+  vim.api.nvim_buf_delete(ref, { force = true })
+  vim.api.nvim_buf_delete(buf, { force = true })
+end)
+
 T.test("ui targets link under cursor, heading line, and current note", function()
   local files = {
     ["main.md"] = table.concat({
