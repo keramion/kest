@@ -263,3 +263,108 @@ T.test("emphasis delimiters around a bare URL are not part of it", function()
     T.eq(urls[1].target, "http://x.y", line)
   end
 end)
+
+local flavor = require("rustim.notes.flavor")
+
+local function obs(line)
+  return inline.scan(line, flavor.profiles.obsidian)
+end
+
+local function of_kind(kind, line)
+  return vim.tbl_filter(function(span)
+    return span.kind == kind
+  end, obs(line))
+end
+
+local function kinds(line)
+  return vim.tbl_map(function(span)
+    return span.kind
+  end, obs(line))
+end
+
+local function names(line)
+  return vim.tbl_map(function(span)
+    return span.name
+  end, of_kind("tag", line))
+end
+
+local function tag(s, e, name)
+  return { kind = "tag", s = s, e = e, inner_s = s, inner_e = e, name = name }
+end
+
+T.test("a tag starts at line start, after a blank or after a parenthesis", function()
+  T.eq(obs("#a/b"), { tag(0, 4, "a/b") })
+  T.eq(obs("x #a_1-b."), { tag(2, 8, "a_1-b") })
+  T.eq(obs("(#a)"), { tag(1, 3, "a") })
+  T.eq(obs("\t#a"), { tag(1, 3, "a") })
+  T.eq(names("#über #1a"), { "über", "1a" })
+end)
+
+T.test("digits alone, headings and glued hashes are not tags", function()
+  for _, line in ipairs({ "#1", "#2026", "a#b", "# H", "## H", "\\#a", "#", "[#a](x)" }) do
+    T.eq(names(line), {}, line)
+  end
+end)
+
+T.test("a link destination or URL holds no tag", function()
+  for _, line in ipairs({
+    "http://x/#frag", "http://x/(#frag", "[x](#frag)", "[x]( #frag )", '[x](y "a #t")',
+    "![x](#frag)", "[[a #b]]", "[[N# #b|x]]",
+  }) do
+    T.eq(names(line), {}, line)
+  end
+  T.eq(names("[see #t](x)"), { "t" })
+end)
+
+T.test("a mark reports its delimiters and its content", function()
+  T.eq(obs("a ==b c== d"), { { kind = "mark", s = 2, e = 9, inner_s = 4, inner_e = 7 } })
+  T.eq(kinds("==a== ==`b`=="), { "mark", "mark", "code" })
+end)
+
+T.test("spaced, longer, escaped or unclosed equals signs mark nothing", function()
+  for _, line in ipairs({
+    "a == b == c", "====", "===a===", "==a", "\\==a==", "`==a==`", "==a`==`",
+    "[x](a==b) c==", "http://x.y/?a==b c==",
+  }) do
+    T.eq(of_kind("mark", line), {}, line)
+  end
+end)
+
+T.test("a marked URL ends before the delimiters", function()
+  T.eq(kinds("==http://x.y=="), { "mark", "url" })
+  T.eq(of_kind("url", "==http://x.y==")[1].target, "http://x.y")
+end)
+
+T.test("a comment hides everything inside it", function()
+  T.eq(obs("%% #t %%"), { { kind = "comment", s = 0, e = 8, inner_s = 2, inner_e = 6 } })
+  for _, line in ipairs({
+    "%% [[a]] %%", "%% [a](b) %%", "%% http://x.y %%", "%%http://x.y%%", "%% ==a== %%",
+    "%% `c` %%", "%% ` %%", "%% x ^abc %%",
+  }) do
+    T.eq(kinds(line), { "comment" }, line)
+  end
+  T.eq(kinds("%% ` %% `b`"), { "comment", "code" })
+end)
+
+T.test("percent signs in code or a destination open no comment", function()
+  T.eq(kinds("`%%` #t %%"), { "code", "tag" })
+  T.eq(kinds("[a](x%%y) #t %%"), { "link", "tag" })
+  T.eq(kinds("[[50%% off]] #t %%"), { "wiki", "tag" })
+  T.eq(kinds("http://x/%%41 #t %%"), { "url", "tag" })
+  T.eq(kinds("\\%% #t %%"), { "tag" })
+  T.eq(kinds("%% #t"), { "tag" })
+end)
+
+T.test("a block id ends the line", function()
+  local id = { kind = "blockid", s = 2, e = 6, inner_s = 2, inner_e = 6, name = "abc" }
+  T.eq(obs("x ^abc"), { id })
+  T.eq(obs("x ^abc  "), { id })
+  T.eq(kinds("^a-1"), { "blockid" })
+  for _, line in ipairs({ "^abc x", "x^abc", "x ^", "x ^a_b", "`x ^abc`", "`x` ^" }) do
+    T.eq(of_kind("blockid", line), {}, line)
+  end
+end)
+
+T.test("gfm has no tags, marks, comments or block ids", function()
+  T.eq(inline.scan("#t ==m== %% c %% ^id", flavor.profiles.gfm), {})
+end)
