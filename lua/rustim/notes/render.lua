@@ -1,0 +1,349 @@
+-- Puts the marks of `marks.compute` on screen.
+--
+-- They are ordinary extmarks, set from scheduled callbacks and only for the lines
+-- some window shows. Ephemeral marks from a decoration provider would need no
+-- bookkeeping, but Neovim does not draw ephemeral inline virtual text, which the
+-- labels and the table padding depend on, and a provider must not set lasting
+-- extmarks while the screen is being drawn.
+local marks = require("rustim.notes.marks")
+local parse = require("rustim.notes.parse")
+
+local api = vim.api
+local M = {}
+
+local MAX_LINES = 20000
+local NS = api.nvim_create_namespace("rustim.notes.render")
+local CONCEAL = { conceallevel = 2, concealcursor = "" }
+-- The first byte of `mode()` in the Visual and Select modes.
+local SELECTING = { v = true, V = true, ["\22"] = true, s = true, S = true, ["\19"] = true }
+
+local GROUPS = {
+  Link = "Underlined",
+  Tag = "Special",
+  Mark = "Search",
+  Task = "Todo",
+  Rule = "NonText",
+  Quote = "Comment",
+  H1 = "Title",
+  H2 = "Title",
+  H3 = "Title",
+  H4 = "Title",
+  H5 = "Title",
+  H6 = "Title",
+  CalloutNote = "DiagnosticInfo",
+  CalloutAbstract = "DiagnosticInfo",
+  CalloutInfo = "DiagnosticInfo",
+  CalloutTodo = "DiagnosticInfo",
+  CalloutTip = "DiagnosticHint",
+  CalloutSuccess = "DiagnosticOk",
+  CalloutQuestion = "DiagnosticWarn",
+  CalloutWarning = "DiagnosticWarn",
+  CalloutFailure = "DiagnosticError",
+  CalloutDanger = "DiagnosticError",
+  CalloutBug = "DiagnosticError",
+  CalloutExample = "Special",
+  CalloutQuote = "Comment",
+  CalloutImportant = "DiagnosticHint",
+  CalloutCaution = "DiagnosticError",
+}
+
+-- Per buffer: profile, enabled, the window options found before the first
+-- change, the parse cache, what the current marks were drawn from and whether
+-- the size notice was given.
+local states = {}
+local pending = false
+local is_set_up = false
+
+local function resolve_buf(buf)
+  return (buf == nil or buf == 0) and api.nvim_get_current_buf() or buf
+end
+
+local function too_big(buf)
+  return api.nvim_buf_line_count(buf) > MAX_LINES
+end
+
+local function active(buf)
+  local state = states[buf]
+  if state and state.enabled and not too_big(buf) then
+    return state
+  end
+end
+
+local function set_options(win, values)
+  -- `[0]` keeps the value with this buffer, so the next buffer shown in the
+  -- window does not inherit it.
+  for name, value in pairs(values) do
+    if vim.wo[win][0][name] ~= value then
+      vim.wo[win][0][name] = value
+    end
+  end
+end
+
+-- Brings the options of every window showing `buf` in line with its state.
+local function sync(buf)
+  local state = states[buf]
+  state.big = too_big(buf)
+  if state.enabled and state.big and not state.noticed then
+    state.noticed = true
+    vim.notify(("Notes: rendering is off above %d lines"):format(MAX_LINES), vim.log.levels.INFO)
+  end
+  local on = active(buf) ~= nil
+  for _, win in ipairs(vim.fn.win_findbuf(buf)) do
+    if on then
+      state.original = state.original
+        or { conceallevel = vim.wo[win][0].conceallevel, concealcursor = vim.wo[win][0].concealcursor }
+      set_options(win, CONCEAL)
+    elseif state.original then
+      set_options(win, state.original)
+    end
+  end
+end
+
+-- The rows `{from, to}` of `buf` that show their source. Extmarks belong to the
+-- buffer and so to all of its windows; only the current one can decide.
+local function raw_rows(buf)
+  if api.nvim_get_current_buf() ~= buf then
+    return {}
+  end
+  local row = api.nvim_win_get_cursor(0)[1] - 1
+  local from, to = row, row + 1
+  if SELECTING[api.nvim_get_mode().mode:sub(1, 1)] then
+    local other = vim.fn.line("v") - 1
+    from, to = math.min(row, other), math.max(row, other) + 1
+  end
+  return { from, to }
+end
+
+-- The row ranges shown by the windows of `buf`, merged so that no row is drawn
+-- twice, and the narrowest text width among those windows.
+local function visible(buf)
+  local count = api.nvim_buf_line_count(buf)
+  local ranges, width = {}, nil
+  for _, win in ipairs(vim.fn.win_findbuf(buf)) do
+    local first = vim.fn.line("w0", win) - 1
+    -- Concealing can make more lines fit than `w$` reports now, and closed folds
+    -- make `w$` reach further than the window is high.
+    local last = math.max(vim.fn.line("w$", win), first + api.nvim_win_get_height(win))
+    ranges[#ranges + 1] = { first, math.min(last, count) }
+    local info = vim.fn.getwininfo(win)[1]
+    local columns = info.width - info.textoff
+    width = math.min(width or columns, columns)
+  end
+  table.sort(ranges, function(a, b)
+    return a[1] < b[1]
+  end)
+  local merged = {}
+  for _, range in ipairs(ranges) do
+    local previous = merged[#merged]
+    if previous and range[1] <= previous[2] then
+      previous[2] = math.max(previous[2], range[2])
+    else
+      merged[#merged + 1] = range
+    end
+  end
+  return merged, width
+end
+
+local function parsed(buf, state)
+  local tick = api.nvim_buf_get_changedtick(buf)
+  local cache = state.cache
+  if not cache or cache.tick ~= tick or cache.profile ~= state.profile then
+    local lines = api.nvim_buf_get_lines(buf, 0, -1, false)
+    cache = { tick = tick, profile = state.profile, lines = lines, L = parse.lines(lines, state.profile) }
+    state.cache = cache
+  end
+  return cache
+end
+
+local function compute(buf, state, first, last, width, raw)
+  local cache = parsed(buf, state)
+  local opts = { nerd = vim.g.have_nerd_font ~= false, width = width }
+  return vim.tbl_filter(function(mark)
+    return not raw[1] or mark[1] < raw[1] or mark[1] >= raw[2]
+  end, marks.compute(cache.lines, cache.L, first, last, state.profile, opts))
+end
+
+--- The marks to draw for the rows `first` up to but excluding `last` of the
+--- buffer in `win`, as `{row, col, opts}`.
+---@param win integer
+---@param first integer
+---@param last integer
+---@return table[]
+function M.window_marks(win, first, last)
+  local buf = api.nvim_win_get_buf(win)
+  local state = active(buf)
+  if not state then
+    return {}
+  end
+  local info = vim.fn.getwininfo(win == 0 and api.nvim_get_current_win() or win)[1]
+  return compute(buf, state, first, last, info.width - info.textoff, raw_rows(buf))
+end
+
+-- Replaces the marks of `buf`, unless everything they depend on is unchanged.
+local function draw(buf)
+  local state = states[buf]
+  if not api.nvim_buf_is_loaded(buf) then
+    return
+  end
+  -- Only a change of the size cap touches the options here, so that a value the
+  -- user sets by hand survives the next cursor movement.
+  if state.big ~= too_big(buf) then
+    sync(buf)
+  end
+  local from = { on = active(buf) ~= nil }
+  if from.on then
+    from.tick = api.nvim_buf_get_changedtick(buf)
+    from.profile = state.profile.name
+    from.ranges, from.width = visible(buf)
+    from.raw = raw_rows(buf)
+  end
+  if vim.deep_equal(state.drawn, from) then
+    return
+  end
+  state.drawn = from
+  api.nvim_buf_clear_namespace(buf, NS, 0, -1)
+  for _, range in ipairs(from.ranges or {}) do
+    for _, mark in ipairs(compute(buf, state, range[1], range[2], from.width, from.raw)) do
+      api.nvim_buf_set_extmark(buf, NS, mark[1], mark[2], mark[3])
+    end
+  end
+end
+
+-- One redraw for any number of events. Scheduling also leaves the textlock of
+-- buffer callbacks and lets the view settle after the event.
+local function schedule()
+  if pending then
+    return
+  end
+  pending = true
+  vim.schedule(function()
+    pending = false
+    for buf in pairs(states) do
+      draw(buf)
+    end
+  end)
+end
+
+-- Edits through the API, also in buffers that are not current, raise no
+-- `TextChanged`.
+local function listen(buf)
+  local state = states[buf]
+  if state.listening then
+    return
+  end
+  local function changed()
+    if states[buf] ~= state then
+      return true
+    end
+    schedule()
+  end
+  state.listening = api.nvim_buf_attach(buf, false, {
+    on_lines = changed,
+    -- Reloading and unloading drop the extmarks, so they must be set again even
+    -- if nothing else differs.
+    on_reload = function()
+      state.drawn = nil
+      return changed()
+    end,
+    on_detach = function()
+      state.listening, state.drawn = false, nil
+    end,
+  })
+end
+
+local function set_highlights()
+  for name, link in pairs(GROUPS) do
+    api.nvim_set_hl(0, "RustimNotes" .. name, { link = link, default = true })
+  end
+end
+
+function M.setup()
+  if is_set_up then
+    return
+  end
+  is_set_up = true
+  set_highlights()
+
+  local group = api.nvim_create_augroup("rustim.notes.render", { clear = true })
+  api.nvim_create_autocmd("ColorScheme", { group = group, callback = set_highlights })
+  api.nvim_create_autocmd("BufWinEnter", {
+    group = group,
+    callback = function(args)
+      local state = states[args.buf]
+      if state then
+        if state.enabled then
+          listen(args.buf)
+        end
+        sync(args.buf)
+        schedule()
+      end
+    end,
+  })
+  api.nvim_create_autocmd({
+    "BufEnter",
+    "CursorMoved",
+    "CursorMovedI",
+    "ModeChanged",
+    "TextChanged",
+    "TextChangedI",
+    "VimResized",
+    "WinClosed",
+    "WinEnter",
+    "WinResized",
+    "WinScrolled",
+  }, { group = group, callback = schedule })
+  api.nvim_create_autocmd("BufWipeout", {
+    group = group,
+    callback = function(args)
+      states[args.buf] = nil
+    end,
+  })
+end
+
+-- Applies a change of state at once, so that the caller sees its effect.
+local function apply(buf)
+  sync(buf)
+  draw(buf)
+end
+
+--- Start rendering `buf`. A repeated call only updates the profile, so it does
+--- not undo a toggle.
+function M.attach(buf, profile)
+  M.setup()
+  buf = resolve_buf(buf)
+  local state = states[buf]
+  if not state then
+    state = { enabled = true }
+    states[buf] = state
+  elseif state.detached then
+    state.enabled, state.detached = true, false
+  end
+  state.profile = profile
+  listen(buf)
+  apply(buf)
+end
+
+function M.detach(buf)
+  buf = resolve_buf(buf)
+  local state = states[buf]
+  if state then
+    -- The state is kept: a window remembers the options of a buffer it no longer
+    -- shows, and they are restored when the buffer comes back.
+    state.enabled, state.detached, state.cache = false, true, nil
+    apply(buf)
+  end
+end
+
+--- Returns whether rendering is now enabled; false for a buffer never attached.
+function M.toggle(buf)
+  buf = resolve_buf(buf)
+  local state = states[buf]
+  if not state or state.detached then
+    return false
+  end
+  state.enabled = not state.enabled
+  apply(buf)
+  return state.enabled
+end
+
+return M
