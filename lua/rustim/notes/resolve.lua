@@ -222,10 +222,10 @@ local function resolve_wiki(ix, from_rel, target, anchor)
   }
 end
 
--- Returns (rel, false) for a path inside the root, (nil, true) when
--- normalization leaves the root, and (nil, false) for a trailing slash
--- (a directory path, not a file).
-local function normalize_gfm(from_rel, decoded)
+--- The root-relative path that the decoded Markdown link path `decoded` names in
+--- the note `from_rel`. Returns (rel, false), (nil, true) if it leaves the root,
+--- or (nil, false) for a trailing slash, which names a folder.
+function M.md_path(from_rel, decoded)
   local parts = {}
   local rest
   if decoded:sub(1, 1) == "/" then
@@ -279,7 +279,7 @@ local function resolve_md(ix, from_rel, target, anchor)
     return nil
   end
 
-  local rel, escaped = normalize_gfm(from_rel, decoded)
+  local rel, escaped = M.md_path(from_rel, decoded)
   -- Refusing root escapes before any obsidian wiki fallback prevents traversal via aliases.
   if escaped then
     return nil
