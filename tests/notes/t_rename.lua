@@ -751,17 +751,6 @@ T.test("heading rename handles duplicate headings in gfm", function()
     T.eq(resolve.link(ix1, "a.md", ix1.docs["a.md"].links[i]).line, line)
     T.eq(resolve.link(ix1, "b.md", ix1.docs["b.md"].links[i]).line, line)
   end
-
-  local dup_files = {
-    ["a.md"] = "# Intro\n# Details\n[d](#details)",
-  }
-  local ix_dup = build_ix(dup_files, "gfm")
-  local p_dup, e_dup = rename.plan(ix_dup, heading_req("a.md", 1, "Intro"))
-  assert(p_dup, e_dup)
-  local u_dup = check_plan_edits(dup_files, p_dup)
-  T.eq(u_dup["a.md"], "# Intro\n# Intro\n[d](#intro-1)")
-  ix_dup:set("a.md", text.lines(u_dup["a.md"]))
-  T.eq(resolve.link(ix_dup, "a.md", ix_dup.docs["a.md"].links[1]).line, 1)
 end)
 
 T.test("heading rename handles duplicate headings in obsidian", function()
@@ -860,8 +849,9 @@ T.test("describe summarizes move, sorted edits, and skipped count", function()
     skipped = 2,
   }), {
     "move old.md -> sub/new.md",
-    "edit a.md (1 change)",
-    "edit z.md (2 changes)",
+    "a.md:1  old -> new",
+    "z.md:1  old -> new",
+    "z.md:2  old -> new",
     "warning: 2 files skipped during indexing (not updated)",
   })
 
@@ -1215,6 +1205,16 @@ local function with_ui_input(handler, fn)
   assert(ok, err)
 end
 
+-- `ui` plans only after the index has been refreshed, which takes a few turns of
+-- the event loop.
+local real_ui = rename.ui
+rename.ui = function(ctx)
+  real_ui(ctx)
+  assert(vim.wait(5000, function()
+    return not (ctx and ctx.ix and ctx.ix.job)
+  end), "refresh did not finish")
+end
+
 local function find_scratch_win()
   for _, win in ipairs(vim.api.nvim_list_wins()) do
     local buf = vim.api.nvim_win_get_buf(win)
@@ -1268,7 +1268,7 @@ T.test("ui declines note rename without changing disk, buffer, or quickfix list"
   T.eq(scratch_modifiable, false)
   T.eq(scratch_lines, {
     "move old.md -> new.md",
-    "edit ref.md (1 change)",
+    "ref.md:1  old -> new",
     "warning: 2 files skipped during indexing (not updated)",
   })
   T.eq(find_scratch_win(), nil, "scratch window should close after declining")
@@ -1605,4 +1605,179 @@ T.test("rename into a folder that is never indexed is refused", function()
   local ix = build({ ["a.md"] = "# A\n", ["doc.md"] = "[[a]]\n" })
   local plan = rename.plan(ix, { kind = "note", from = "a.md", to = "target/a.md" })
   T.eq(plan, nil)
+end)
+
+local function write_file(path, content, flags)
+  local fd = assert(io.open(path, flags or "wb"))
+  fd:write(content)
+  fd:close()
+end
+
+T.test("a new name already in use does not capture existing links", function()
+  local ix = build({ ["sub/y.md"] = "old y\n", ["sub/a.md"] = "[[y]]\n", ["x.md"] = "x\n" })
+  local result = assert(rename_note(ix, "x.md", "y.md"), "plan refused")
+  T.eq(result.failed, {})
+  T.eq(resolved_links(ix, "sub/a.md"), { "sub/y.md" })
+end)
+
+T.test("a link resolved through an alias keeps its meaning and its visible text", function()
+  local ix, root = build({
+    ["people/bob.md"] = "---\naliases: [Robert]\n---\n",
+    ["doc.md"] = "Ask [[Robert]].\n\n| [[Robert]] |\n| --- |\n",
+    ["x.md"] = "x\n",
+  })
+  local result = assert(rename_note(ix, "x.md", "Robert.md"), "plan refused")
+  T.eq(result.failed, {})
+  T.eq(slurp(root .. "/doc.md"), "Ask [[bob|Robert]].\n\n| [[bob\\|Robert]] |\n| --- |\n")
+  T.eq(resolved_links(ix, "doc.md"), { "people/bob.md", "people/bob.md" })
+end)
+
+T.test("refuses a rename that would capture a link in a note it cannot write", function()
+  local ix = build({ ["sub/y.md"] = "old\n", ["sub/.private.md"] = "[[y]]\n", ["x.md"] = "x\n" })
+  local plan, err = rename.plan(ix, note_req("x.md", "y.md"))
+  T.eq(plan, nil)
+  assert(err:find("sub/.private.md", 1, true), err)
+end)
+
+T.test("linking notes that cannot be written are listed and left alone", function()
+  local ix, root = build({
+    ["a.md"] = "# A\n",
+    [".private/n.md"] = "[[a]]\n",
+    ["doc.md"] = "[[a]]\n",
+  })
+  local plan = assert(rename.plan(ix, note_req("a.md", "b.md")))
+  T.eq(rename.describe(plan), {
+    "move a.md -> b.md",
+    "doc.md:1  a -> b",
+    "not updated: .private/n.md:1  a -> b",
+  })
+  local res = rename.apply(ix, plan)
+  T.eq(res.failed, {})
+  T.eq(slurp(root .. "/.private/n.md"), "[[a]]\n")
+  T.eq(slurp(root .. "/doc.md"), "[[b]]\n")
+end)
+
+T.test("links in .github notes are updated", function()
+  local ix, root = build({ [".github/C.md"] = "[g](../guide.md)\n", ["guide.md"] = "# G\n" }, "gfm")
+  local result = assert(rename_note(ix, "guide.md", "handbook.md"))
+  T.eq(result.failed, {})
+  T.eq(slurp(root .. "/.github/C.md"), "[g](../handbook.md)\n")
+end)
+
+T.test("apply leaves a file whose content changed around the edit", function()
+  local ix, root = build({ ["b.md"] = "b\n", ["a.md"] = "text\n[[b]]\n" })
+  local plan = assert(rename.plan(ix, note_req("b.md", "c.md")))
+  -- The link stays at the same position but is code now.
+  write_file(root .. "/a.md", "```\n[[b]]\n```\n")
+  local res = rename.apply(ix, plan)
+  assert(has_failed_for(res, "a.md"), vim.inspect(res))
+  T.eq(slurp(root .. "/a.md"), "```\n[[b]]\n```\n")
+end)
+
+T.test("apply re-checks each file just before writing it", function()
+  local ix, root = build({ ["b.md"] = "b\n", ["a.md"] = "[[b]]\n" })
+  local plan = assert(rename.plan(ix, note_req("b.md", "c.md")))
+  local link = vim.uv.fs_link
+  vim.uv.fs_link = function(...)
+    write_file(root .. "/a.md", "external edit\n", "ab")
+    return link(...)
+  end
+  local ok, res = pcall(rename.apply, ix, plan)
+  vim.uv.fs_link = link
+  assert(ok, res)
+  assert(has_failed_for(res, "a.md"), vim.inspect(res))
+  T.eq(slurp(root .. "/a.md"), "[[b]]\nexternal edit\n")
+  T.eq(list_tmp_files(root), {})
+end)
+
+T.test("a vanished linking file is dropped instead of blocking the plan", function()
+  local ix, root = build({ ["b.md"] = "b\n", ["gone.md"] = "[[b]]\n", ["a.md"] = "[[b]]\n" })
+  assert(vim.uv.fs_unlink(root .. "/gone.md"))
+  local plan = assert(rename.plan(ix, note_req("b.md", "c.md")))
+  T.eq(vim.tbl_keys(plan.edits), { "a.md" })
+  T.eq(ix.docs["gone.md"], nil)
+end)
+
+T.test("heading rename refuses an anchor that another heading has", function()
+  local obsidian = build({ ["n.md"] = "## Setup\n\n## Install\n" })
+  for _, new in ipairs({ "Setup", "setup" }) do
+    local plan, err = rename.plan(obsidian, heading_req("n.md", 2, new))
+    T.eq(plan, nil, new)
+    assert(err:find("anchor", 1, true), err)
+  end
+  assert(rename.plan(obsidian, heading_req("n.md", 2, "Set|up")))
+  local gfm = build({ ["n.md"] = "## Set up\n\n## Install\n" }, "gfm")
+  T.eq(rename.plan(gfm, heading_req("n.md", 2, "Set up!")), nil)
+end)
+
+T.test("a partial index says that renaming needs a vault", function()
+  local ix = build({ ["a.md"] = "# Old\n" }, "gfm")
+  ix.ready, ix.partial = false, true
+  local plan, err = rename.plan(ix, note_req("a.md", "b.md"))
+  T.eq(plan, nil)
+  assert(err:find("vault", 1, true) and err:find(".obsidian", 1, true), err)
+  with_ui_input(function()
+    error("must not prompt")
+  end, function(notices)
+    rename.ui({ ix = ix, rel = "a.md", buf = vim.api.nvim_get_current_buf() })
+    assert(notices[1].msg:find(".obsidian", 1, true), notices[1].msg)
+  end)
+end)
+
+local function open_note(root, rel)
+  vim.cmd("edit " .. vim.fn.fnameescape(root .. "/" .. rel))
+  return vim.api.nvim_get_current_buf()
+end
+
+T.test("ui sees files written by other programs and reports the change", function()
+  local ix, root = build({ ["b.md"] = "b\n" })
+  write_file(root .. "/synced.md", "[[b]]\n")
+  local buf = open_note(root, "b.md")
+  local changed, prompts = 0, 0
+  local ctx = make_ctx(ix, root, "b.md", buf)
+  ctx.changed = function()
+    changed = changed + 1
+  end
+  with_ui_input(function(_, on_confirm)
+    prompts = prompts + 1
+    on_confirm(prompts == 1 and "c.md" or "y")
+  end, function()
+    rename.ui(ctx)
+  end)
+  T.eq(slurp(root .. "/synced.md"), "[[c]]\n")
+  T.eq(changed, 1)
+  vim.cmd("enew!")
+  vim.api.nvim_buf_delete(buf, { force = true })
+end)
+
+T.test("ui lets a long preview be scrolled before it asks", function()
+  local ix, root = build({ ["b.md"] = "b\n", ["a.md"] = string.rep("[[b]]\n", 80) })
+  local buf = open_note(root, "b.md")
+  local origin = vim.api.nvim_get_current_win()
+  local ctx = make_ctx(ix, root, "b.md", buf)
+
+  local function run(key)
+    local prompts = 0
+    with_ui_input(function(_, on_confirm)
+      prompts = prompts + 1
+      on_confirm(prompts == 1 and "c.md" or "y")
+    end, function()
+      rename.ui(ctx)
+      T.eq(prompts, 1, "must not ask before the preview was read")
+      local win = vim.api.nvim_get_current_win()
+      assert(win ~= origin and vim.bo.buftype == "nofile", "preview must have the focus")
+      T.eq(vim.api.nvim_buf_line_count(0), 81)
+      vim.api.nvim_feedkeys(vim.keycode(key), "xt", false)
+    end)
+    T.eq(find_scratch_win(), nil)
+    T.eq(vim.api.nvim_get_current_win(), origin)
+    return prompts
+  end
+
+  T.eq(run("q"), 1)
+  assert(slurp(root .. "/b.md"), "cancelling must not rename")
+  T.eq(run("<CR>"), 2)
+  assert(slurp(root .. "/c.md"), "confirmed rename missing")
+  vim.cmd("enew!")
+  vim.api.nvim_buf_delete(buf, { force = true })
 end)

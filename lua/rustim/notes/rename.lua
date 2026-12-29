@@ -63,11 +63,13 @@ local function list_replace(base, drop_rel, add_rel)
   return out[1] and out or false
 end
 
--- Shallow overlay representing `ix` after moving `from_rel` to `to_rel`, so
--- uniqueness checks reuse resolve.link without mutating or copying the index.
+-- Overlay representing `ix` after moving `from_rel` to `to_rel`, so that
+-- resolve answers for the future vault without the index being mutated. `docs`
+-- is a real copy because resolve.backlinks iterates it.
 local function post_move_index(ix, from_rel, to_rel)
   local doc = ix.docs[from_rel]
-  local docs = setmetatable({ [from_rel] = false, [to_rel] = doc }, { __index = ix.docs })
+  local docs = vim.tbl_extend("force", {}, ix.docs)
+  docs[from_rel], docs[to_rel] = nil, doc
 
   local from_key = name_key(from_rel)
   local to_key = name_key(to_rel)
@@ -368,6 +370,13 @@ local function read_note_lines(ix, rel)
       return blines, nil
     end
   end
+  -- Another program may have deleted the note since it was indexed. It links to
+  -- nothing any more, so forgetting it lets the caller plan again without it.
+  local _, _, code = uv.fs_lstat(real_root .. "/" .. rel)
+  if code == "ENOENT" then
+    ix:remove(rel)
+    return nil, "note has vanished: " .. rel, true
+  end
   -- Refuse symlinks inside the vault even if one was swapped in after indexing.
   local cur = real_root
   for seg in rel:gmatch("[^/]+") do
@@ -446,6 +455,163 @@ local function heading_edit(line, row, l, profile, new_text)
   }
 end
 
+local function apply_to_lines(lines, edits)
+  local out = vim.list_slice(lines)
+  -- Back to front, so that earlier columns stay valid.
+  for i = #edits, 1, -1 do
+    local e = edits[i]
+    out[e.line + 1] = out[e.line + 1]:sub(1, e.col) .. e.new .. out[e.line + 1]:sub(e.end_col + 1)
+  end
+  return out
+end
+
+-- A wikilink without its own label shows its target. When that target is an
+-- alias, it is the user's prose and has to survive a new target.
+local function is_alias_link(ix, span, hit_rel)
+  if span.kind ~= "wiki" or span.alias then
+    return false
+  end
+  local key = text.fold(span.target)
+  if strip_md(vim.fs.basename(key)) == name_key(hit_rel) then
+    return false
+  end
+  local doc = ix.docs[hit_rel]
+  for _, alias in ipairs(doc and doc.props.aliases or {}) do
+    if text.fold(alias) == key then
+      return true
+    end
+  end
+  return false
+end
+
+local function path_after(move, rel)
+  return rel == move.from and move.to or rel
+end
+
+local function changes_meaning(rel, line)
+  return string.format("renaming would change what the link at %s:%d means", rel, line + 1)
+end
+
+-- The edits that keep every link of the note `rel` on the file it meant before
+-- the move. A note that cannot be written may only need edits for links to the
+-- moved note itself; any other link it holds would silently change its meaning.
+local function note_edits(ix, post_ix, move, rel, lines, doc, profile)
+  local eff_rel = path_after(move, rel)
+  local writable = vault.writable(ix.root, rel) ~= nil
+  local block_lines
+  local edits = {}
+
+  for _, span in ipairs(doc.links) do
+    -- Empty targets (`[[#h]]`, `[j](#h)`) stay within their file, and a link
+    -- that leads nowhere has no meaning to preserve.
+    local before = span.target and span.target ~= "" and resolve.link(ix, rel, span)
+    if before then
+      local dest = path_after(move, before.rel)
+      local after = resolve.link(post_ix, eff_rel, span)
+      local keeps = after ~= nil and after.rel == dest
+      local to_moved = before.rel == move.from
+      if not writable and not to_moved and not keeps then
+        return nil, changes_meaning(rel, span.line) .. " and that note is not writable"
+      end
+
+      local line = lines[span.line + 1]
+      if span.kind == "wiki" or span.kind == "embed" then
+        if to_moved or not keeps then
+          local col, end_col = wiki_target_range(line, span)
+          if not col then
+            return nil, "cannot rewrite the link at " .. rel .. ":" .. (span.line + 1)
+          end
+          local new_target = wiki_target(post_ix, eff_rel, span, dest)
+          if new_target ~= span.target then
+            edits[#edits + 1] = { line = span.line, col = col, end_col = end_col, old = span.target, new = new_target }
+            if is_alias_link(ix, span, before.rel) then
+              block_lines = block_lines or parse.lines(lines, profile)
+              local pipe = block_lines[span.line + 1].table and "\\|" or "|"
+              local at = span.e - 2
+              edits[#edits + 1] =
+                { line = span.line, col = at, end_col = at, old = "", new = pipe .. line:sub(span.s + 3, at) }
+            end
+          end
+        end
+      elseif not inline.has_scheme(span.target) then
+        local decoded = percent_decode(span.target)
+        local direct = resolve.md_path(rel, decoded) == before.rel
+        local rewrite
+        if to_moved then
+          rewrite = direct or not resolves_uniquely(post_ix, eff_rel, span.kind, span.target, dest)
+        else
+          -- A relative path out of the moved note depends on its folder even
+          -- where a fallback by name would still find the file.
+          local shifted = rel == move.from
+            and direct
+            and decoded:sub(1, 1) ~= "/"
+            and vim.fs.dirname(move.from) ~= vim.fs.dirname(move.to)
+          rewrite = shifted or not keeps
+        end
+        if rewrite then
+          local edit = md_edit(line, span, eff_rel, dest)
+          if not edit then
+            return nil, "cannot rewrite the link at " .. rel .. ":" .. (span.line + 1)
+          end
+          if edit.old ~= edit.new then
+            edits[#edits + 1] = edit
+          end
+        end
+      end
+    end
+  end
+
+  sort_edits(edits)
+  return edits
+end
+
+-- Parses the edited text and resolves it again, so that a destination which the
+-- link syntax cannot express refuses the rename instead of breaking a link.
+local function verify_edits(ix, post_ix, move, rel, lines, doc, edits, profile)
+  local new_links = parse.document(apply_to_lines(lines, edits), profile).links
+  for i, span in ipairs(doc.links) do
+    local before = resolve.link(ix, rel, span)
+    if before then
+      local after = #new_links == #doc.links and resolve.link(post_ix, path_after(move, rel), new_links[i])
+      if not after or after.rel ~= path_after(move, before.rel) then
+        return false, changes_meaning(rel, span.line)
+      end
+    end
+  end
+  return true
+end
+
+-- Every note with a link the move could change: the moved note, those linking to
+-- it, and those with a link that the new name or a moved alias would capture.
+local function affected_notes(ix, post_ix, move)
+  local set = { [move.from] = true }
+  for _, bl in ipairs(resolve.backlinks(ix, move.from)) do
+    set[bl.rel] = true
+  end
+  for _, bl in ipairs(resolve.backlinks(post_ix, move.to)) do
+    set[bl.rel == move.to and move.from or bl.rel] = true
+  end
+  local rels = vim.tbl_keys(set)
+  table.sort(rels)
+  return rels
+end
+
+-- Sets aside the edits of notes that may not be written, so that they are shown
+-- but cannot fail `apply`, and records the text the others were computed from.
+local function finish_plan(ix, plan, sources)
+  for rel, file_edits in pairs(plan.edits) do
+    if vault.writable(ix.root, rel) then
+      plan.sources = plan.sources or {}
+      plan.sources[rel] = sources[rel]
+    else
+      plan.blocked = plan.blocked or {}
+      plan.blocked[rel] = file_edits
+      plan.edits[rel] = nil
+    end
+  end
+  return plan
+end
+
 local function plan_note(ix, req)
   local clean_from, ferr = fsops.validate_name(req.from)
   if not clean_from then
@@ -483,135 +649,41 @@ local function plan_note(ix, req)
 
   local profile = flavor.get(ix.flavor)
   local post_ix = post_move_index(ix, clean_from, clean_to)
-  local grouped, order = group_backlinks(ix, clean_from)
+  local move = { from = clean_from, to = clean_to }
 
-  local edits = {}
-  local moved_lines, moved_doc
-  for _, rel in ipairs(order) do
-    local lines, rerr = read_note_lines(ix, rel)
+  local edits, sources = {}, {}
+  for _, rel in ipairs(affected_notes(ix, post_ix, move)) do
+    local lines, rerr, vanished = read_note_lines(ix, rel)
     if not lines then
-      return nil, rerr
+      return nil, rerr, vanished
     end
-    -- Re-parse the freshly read lines so stale index offsets never rewrite code or moved text.
-    local fresh_doc = parse.document(lines, profile)
-    if rel == clean_from then
-      moved_lines = lines
-      moved_doc = fresh_doc
+    -- Parse what was just read, so stale index offsets never rewrite code or moved text.
+    local doc = parse.document(lines, profile)
+    local file_edits, eerr = note_edits(ix, post_ix, move, rel, lines, doc, profile)
+    if not file_edits then
+      return nil, eerr
     end
-    local spans = span_lookup(fresh_doc)
-    local effective_from = (rel == clean_from) and clean_to or rel
-    local file_edits = {}
-    for _, bl in ipairs(grouped[rel]) do
-      local span = spans[bl.line .. ":" .. bl.col .. ":" .. bl.end_col]
-      if not span then
-        return nil, "index is out of sync with disk: " .. rel
-      end
-      -- Empty-target links (`[[#h]]`, `[j](#h)`) point within the same file, so moving it keeps them valid.
-      if span.target and span.target ~= "" then
-        local line = lines[span.line + 1]
-        if not line then
-          return nil, "index is out of sync with disk: " .. rel
-        end
-        local edit
-        if span.kind == "wiki" or span.kind == "embed" then
-          local col, end_col = wiki_target_range(line, span)
-          if not col then
-            return nil, "index is out of sync with disk: " .. rel
-          end
-          local new_target = wiki_target(post_ix, effective_from, span, clean_to)
-          edit = { line = span.line, col = col, end_col = end_col, old = span.target, new = new_target }
-        elseif span.kind == "link" or span.kind == "image" then
-          local decoded = percent_decode(span.target)
-          local is_direct_path = not inline.has_scheme(span.target)
-            and resolve.md_path(rel, decoded) == clean_from
-          if is_direct_path or not resolves_uniquely(post_ix, effective_from, span.kind, span.target, clean_to) then
-            edit = md_edit(line, span, effective_from, clean_to)
-            if not edit then
-              return nil, "index is out of sync with disk: " .. rel
-            end
-          end
-        end
-        if edit and edit.old ~= edit.new then
-          file_edits[#file_edits + 1] = edit
-        end
+    if vault.writable(ix.root, rel) then
+      local ok, verr = verify_edits(ix, post_ix, move, rel, lines, doc, file_edits, profile)
+      if not ok then
+        return nil, verr
       end
     end
     if file_edits[1] then
-      edits[rel] = file_edits
+      edits[rel], sources[rel] = file_edits, lines
     end
   end
 
-  -- Moving across folders shifts the base directory for direct relative md links
-  -- and images, and can change which file a same-folder-ranked wikilink picks.
-  if vim.fs.dirname(clean_from) ~= vim.fs.dirname(clean_to) then
-    if not moved_lines then
-      local rerr
-      moved_lines, rerr = read_note_lines(ix, clean_from)
-      if not moved_lines then
-        return nil, rerr
-      end
-      moved_doc = parse.document(moved_lines, profile)
-    end
-    local file_edits = edits[clean_from] or {}
-    for _, span in ipairs(moved_doc.links) do
-      if span.target and span.target ~= "" then
-        if span.kind == "wiki" or span.kind == "embed" then
-          local hit = resolve.link(ix, clean_from, span)
-          if hit and hit.rel ~= clean_from then
-            local after = resolve.link(post_ix, clean_to, span)
-            if not after or after.rel ~= hit.rel then
-              local line = moved_lines[span.line + 1]
-              if not line then
-                return nil, "index is out of sync with disk: " .. clean_from
-              end
-              local col, end_col = wiki_target_range(line, span)
-              if not col then
-                return nil, "index is out of sync with disk: " .. clean_from
-              end
-              local new_target = wiki_target(post_ix, clean_to, span, hit.rel)
-              if span.target ~= new_target then
-                file_edits[#file_edits + 1] = {
-                  line = span.line,
-                  col = col,
-                  end_col = end_col,
-                  old = span.target,
-                  new = new_target,
-                }
-              end
-            end
-          end
-        elseif (span.kind == "link" or span.kind == "image") and not inline.has_scheme(span.target) then
-          local decoded = percent_decode(span.target)
-          if decoded:sub(1, 1) ~= "/" then
-            local hit = resolve.link(ix, clean_from, span)
-            if hit and hit.rel ~= clean_from and resolve.md_path(clean_from, decoded) == hit.rel then
-              local line = moved_lines[span.line + 1]
-              if not line then
-                return nil, "index is out of sync with disk: " .. clean_from
-              end
-              local edit = md_edit(line, span, clean_to, hit.rel)
-              if not edit then
-                return nil, "index is out of sync with disk: " .. clean_from
-              end
-              if edit.old ~= edit.new then
-                file_edits[#file_edits + 1] = edit
-              end
-            end
-          end
-        end
-      end
-    end
-    if file_edits[1] then
-      sort_edits(file_edits)
-      edits[clean_from] = file_edits
-    end
-  end
+  return finish_plan(ix, { move = move, edits = edits, skipped = ix.skipped }, sources)
+end
 
-  return {
-    move = { from = clean_from, to = clean_to },
-    edits = edits,
-    skipped = ix.skipped,
-  }, nil
+-- What a link's `#...` part is matched against, so that two headings with the
+-- same value cannot both be reached.
+local function anchor_of(title, profile)
+  if profile.wikilinks then
+    return text.fold(resolve.heading_anchor(title))
+  end
+  return flavor.slug(title)
 end
 
 local function plan_heading(ix, req)
@@ -651,9 +723,9 @@ local function plan_heading(ix, req)
     return nil, "heading is unchanged"
   end
 
-  local target_lines, rderr = read_note_lines(ix, clean_rel)
+  local target_lines, rderr, vanished = read_note_lines(ix, clean_rel)
   if not target_lines then
-    return nil, rderr
+    return nil, rderr, vanished
   end
   local profile = flavor.get(ix.flavor)
   local block_lines = parse.lines(target_lines, profile)
@@ -680,17 +752,25 @@ local function plan_heading(ix, req)
     end
   end
   local target_new_h = new_by_line[req.line]
-  local new_wiki_anchor = resolve.heading_anchor(target_new_h and target_new_h.text or new_text)
+  local new_title = target_new_h and target_new_h.text or new_text
+  local new_wiki_anchor = resolve.heading_anchor(new_title)
+  local wanted = anchor_of(new_title, profile)
+  for _, h in ipairs(new_doc.headings) do
+    if wanted ~= "" and h.line ~= req.line and anchor_of(h.text, profile) == wanted then
+      return nil, string.format("another heading (line %d) already has this anchor", h.line + 1)
+    end
+  end
 
   local edits = { [clean_rel] = { h_edit } }
+  local sources = { [clean_rel] = target_lines }
   local grouped, order = group_backlinks(ix, clean_rel)
   for _, rel in ipairs(order) do
     local lines = (rel == clean_rel) and target_lines or nil
     if not lines then
-      local lerr
-      lines, lerr = read_note_lines(ix, rel)
+      local lerr, gone
+      lines, lerr, gone = read_note_lines(ix, rel)
       if not lines then
-        return nil, lerr
+        return nil, lerr, gone
       end
     end
     local spans = span_lookup(parse.document(lines, profile))
@@ -752,34 +832,40 @@ local function plan_heading(ix, req)
     end
     if file_edits[1] then
       sort_edits(file_edits)
-      edits[rel] = file_edits
+      edits[rel], sources[rel] = file_edits, lines
     end
   end
 
-  return {
-    edits = edits,
-    skipped = ix.skipped,
-  }, nil
+  return finish_plan(ix, { edits = edits, skipped = ix.skipped }, sources)
 end
 
---- Build a rename plan without touching disk or mutating `ix`.
+-- A note outside any vault has a partial index, which never becomes ready.
+local NEEDS_VAULT = "renaming needs a vault: this note is outside one. "
+  .. "Create an .obsidian folder or a .git repository at its top folder, then reopen the note"
+
+--- Build a rename plan without touching disk. The only change made to `ix` is
+--- dropping linking notes that no longer exist.
 ---@param ix table
 ---@param req table { kind = "note", from = string, to = string } | { kind = "heading", rel = string, line = integer, new = string }
 ---@return table|nil plan, string|nil err
 function M.plan(ix, req)
+  if ix and ix.partial then
+    return nil, NEEDS_VAULT
+  end
   if not ix or not ix.ready then
     return nil, "index is not ready"
   end
-  if type(req) ~= "table" then
+  local planners = { note = plan_note, heading = plan_heading }
+  local planner = type(req) == "table" and planners[req.kind]
+  if not planner then
     return nil, "unsupported rename request"
   end
-  if req.kind == "note" then
-    return plan_note(ix, req)
-  end
-  if req.kind == "heading" then
-    return plan_heading(ix, req)
-  end
-  return nil, "unsupported rename request"
+  -- Each retry follows the removal of a vanished note, so this ends.
+  local plan, err, retry
+  repeat
+    plan, err, retry = planner(ix, req)
+  until not retry
+  return plan, err
 end
 
 local function check_no_symlink(real_root, rel, require_file)
@@ -1062,7 +1148,7 @@ local function open_tmp(target_path, perm)
   return nil, nil, "failed to allocate unique temp file"
 end
 
-local function write_atomic(path, content, mode)
+local function write_atomic(path, content, mode, original)
   local perm = bit.band(mode, PERM_MASK)
   local fd, tmp_path, oerr = open_tmp(path, perm)
   if not fd then
@@ -1090,11 +1176,12 @@ local function write_atomic(path, content, mode)
     uv.fs_unlink(tmp_path)
     return false, clerr or "failed to close temp file"
   end
-  -- Re-check right before rename so a symlink swapped in during write is never replaced.
-  local st = uv.fs_lstat(path)
-  if not st or st.type ~= "file" then
+  -- Re-check right before rename, so that neither a symlink swapped in nor text
+  -- written by another program since the preflight read is ever replaced.
+  local current, read_err = read_raw(path, index.MAX_BYTES)
+  if current ~= original then
     uv.fs_unlink(tmp_path)
-    return false, "target changed to non-regular file"
+    return false, current and "file changed since plan" or read_err
   end
   local renamed, rerr = uv.fs_rename(tmp_path, path)
   if not renamed then
@@ -1120,7 +1207,17 @@ local function clear_ghost_buffer(path)
   end
 end
 
---- Summarize a rename plan as human-readable lines.
+local function list_changes(out, edits, prefix)
+  local rels = vim.tbl_keys(edits or {})
+  table.sort(rels)
+  for _, rel in ipairs(rels) do
+    for _, e in ipairs(edits[rel]) do
+      out[#out + 1] = string.format("%s%s:%d  %s -> %s", prefix, rel, e.line + 1, e.old, e.new)
+    end
+  end
+end
+
+--- Every change of a rename plan as `file:line  old -> new`, with 1-based lines.
 ---@param plan table|nil
 ---@return string[]
 function M.describe(plan)
@@ -1131,17 +1228,8 @@ function M.describe(plan)
   if plan.move then
     out[#out + 1] = string.format("move %s -> %s", plan.move.from, plan.move.to)
   end
-  if type(plan.edits) == "table" then
-    local rels = vim.tbl_keys(plan.edits)
-    table.sort(rels)
-    for _, rel in ipairs(rels) do
-      local list = plan.edits[rel]
-      local n = type(list) == "table" and #list or 0
-      if n > 0 then
-        out[#out + 1] = string.format("edit %s (%d change%s)", rel, n, n == 1 and "" or "s")
-      end
-    end
-  end
+  list_changes(out, plan.edits, "")
+  list_changes(out, plan.blocked, "not updated: ")
   if type(plan.skipped) == "number" and plan.skipped > 0 then
     out[#out + 1] = string.format(
       "warning: %d file%s skipped during indexing (not updated)",
@@ -1261,8 +1349,12 @@ function M.apply(ix, plan)
       else
         checked_modified[path] = true
         local raw, mode_or_err = read_raw(path, index.MAX_BYTES)
+        local source = plan.sources and plan.sources[rel]
         if not raw then
           fail(rel, mode_or_err or "cannot read file")
+        elseif source and not vim.deep_equal(text.lines(raw), source) then
+          -- The same bytes at the same position may mean something else by now.
+          fail(rel, "file changed since plan")
         else
           local updated, aerr = apply_file_edits(raw, file_edits)
           if not updated then
@@ -1272,6 +1364,7 @@ function M.apply(ix, plan)
               rel = rel,
               path = path,
               content = updated,
+              original = raw,
               mode = mode_or_err,
             }
           end
@@ -1307,7 +1400,7 @@ function M.apply(ix, plan)
     else
       other_entries[#other_entries + 1] = entry
     end
-    local wok, werr = write_atomic(target_path, entry.content, entry.mode)
+    local wok, werr = write_atomic(target_path, entry.content, entry.mode, entry.original)
     if wok then
       done[#done + 1] = target_rel
     else
@@ -1445,7 +1538,7 @@ local function open_preview(lines)
   vim.api.nvim_buf_set_lines(sbuf, 0, -1, false, display)
   -- Lock after writing so the preview scratch buffer cannot be edited accidentally.
   vim.bo[sbuf].modifiable = false
-  local height = math.max(3, math.min(#display, 12))
+  local height = math.max(3, math.min(#display, math.floor(vim.o.lines / 2)))
   local swin = vim.api.nvim_open_win(sbuf, false, { split = "below", height = height })
   pcall(vim.cmd, "redraw")
   return swin, sbuf
@@ -1460,11 +1553,118 @@ local function close_preview(swin, sbuf)
   end
 end
 
+-- A question on the command line leaves no way to scroll another window, so a
+-- preview that does not fit gets the cursor and the question waits for <CR>.
+local function when_read(swin, sbuf, ask, cancel)
+  if vim.api.nvim_win_text_height(swin, {}).all <= vim.api.nvim_win_get_height(swin) then
+    return ask()
+  end
+  local origin = vim.api.nvim_get_current_win()
+  local settled = false
+  local function settle(next_step)
+    if settled then
+      return
+    end
+    settled = true
+    if vim.api.nvim_win_is_valid(origin) then
+      vim.api.nvim_set_current_win(origin)
+    end
+    next_step()
+  end
+  vim.keymap.set("n", "<CR>", function()
+    settle(ask)
+  end, { buffer = sbuf, nowait = true, desc = "Answer the rename question" })
+  vim.keymap.set("n", "q", function()
+    settle(cancel)
+  end, { buffer = sbuf, nowait = true, desc = "Cancel the rename" })
+  -- Closing the preview by any other means must not leave the rename pending.
+  vim.api.nvim_create_autocmd("BufWipeout", {
+    buffer = sbuf,
+    once = true,
+    callback = function()
+      vim.schedule(function()
+        settle(cancel)
+      end)
+    end,
+  })
+  vim.wo[swin].winbar = "<CR> answer   q cancel"
+  vim.api.nvim_set_current_win(swin)
+  notify("read the changes, then <CR> to answer or q to cancel", vim.log.levels.INFO)
+end
+
+local function confirm_and_apply(ctx, ix, req)
+  local plan, perr = M.plan(ix, req)
+  if not plan then
+    notify(perr or "cannot plan rename")
+    return
+  end
+
+  local unsaved = unsaved_notes(ix, plan)
+  if unsaved[1] then
+    notify("save these notes first: " .. table.concat(unsaved, ", "))
+    return
+  end
+
+  local swin, sbuf = open_preview(M.describe(plan))
+  local skipped = (type(plan.skipped) == "number" and plan.skipped > 0) and plan.skipped or 0
+  local confirm_prompt = string.format(
+    "Apply rename? This cannot be undone with u (%d file%s skipped). [y/N] ",
+    skipped,
+    skipped == 1 and "" or "s"
+  )
+  local function cancel()
+    close_preview(swin, sbuf)
+    notify("rename cancelled", vim.log.levels.INFO)
+  end
+
+  when_read(swin, sbuf, function()
+    vim.ui.input({ prompt = confirm_prompt }, function(answer)
+      if not fsops.is_yes(answer) then
+        cancel()
+        return
+      end
+      close_preview(swin, sbuf)
+
+      local res = M.apply(ix, plan)
+      -- Also after a partial failure: the index has changed all the same.
+      if ctx.changed then
+        ctx.changed()
+      end
+      if #res.failed > 0 then
+        local parts = {}
+        for _, item in ipairs(res.failed) do
+          parts[#parts + 1] = (item[1] ~= "" and (item[1] .. ": ") or "") .. item[2]
+        end
+        notify(
+          string.format(
+            "rename failed for %d file%s (%d updated): %s",
+            #res.failed,
+            #res.failed == 1 and "" or "s",
+            #res.done,
+            table.concat(parts, "; ")
+          ),
+          vim.log.levels.ERROR
+        )
+        return
+      end
+
+      notify(
+        string.format("renamed (%d file%s updated)", #res.done, #res.done == 1 and "" or "s"),
+        vim.log.levels.INFO
+      )
+    end)
+  end, cancel)
+end
+
 --- Interactive rename for the link target, heading line, or note under the cursor.
 --- Shows the plan in a read-only scratch buffer (never the quickfix list) and asks
 --- for confirmation before applying changes on disk.
 ---@param ctx table
 function M.ui(ctx)
+  if type(ctx) == "table" and ctx.ix and ctx.ix.partial then
+    notify(NEEDS_VAULT)
+    return
+  end
   if type(ctx) ~= "table" or not ctx.ix or not ctx.ix.ready then
     notify("index is not ready")
     return
@@ -1517,56 +1717,16 @@ function M.ui(ctx)
       req = { kind = "heading", rel = target.rel, line = target.line, new = input }
     end
 
-    local plan, perr = M.plan(ix, req)
-    if not plan then
-      notify(perr or "cannot plan rename")
-      return
-    end
-
-    local unsaved = unsaved_notes(ix, plan)
-    if unsaved[1] then
-      notify("save these notes first: " .. table.concat(unsaved, ", "))
-      return
-    end
-
-    local swin, sbuf = open_preview(M.describe(plan))
-    local skipped = (type(plan.skipped) == "number" and plan.skipped > 0) and plan.skipped or 0
-    local confirm_prompt = string.format(
-      "Apply rename? This cannot be undone with u (%d file%s skipped). [y/N] ",
-      skipped,
-      skipped == 1 and "" or "s"
-    )
-
-    vim.ui.input({ prompt = confirm_prompt }, function(answer)
-      close_preview(swin, sbuf)
-      if not fsops.is_yes(answer) then
-        notify("rename cancelled", vim.log.levels.INFO)
-        return
-      end
-
-      local res = M.apply(ix, plan)
-      if #res.failed > 0 then
-        local parts = {}
-        for _, item in ipairs(res.failed) do
-          parts[#parts + 1] = (item[1] ~= "" and (item[1] .. ": ") or "") .. item[2]
+    -- Other programs may have written to the vault; their links must be planned too.
+    ix:refresh(function()
+      if req.kind == "heading" then
+        local doc = ix.docs[req.rel]
+        if not doc or heading_text_at(doc, req.line) ~= target.old then
+          notify("the note changed on disk; reload it and retry")
+          return
         end
-        notify(
-          string.format(
-            "rename failed for %d file%s (%d updated): %s",
-            #res.failed,
-            #res.failed == 1 and "" or "s",
-            #res.done,
-            table.concat(parts, "; ")
-          ),
-          vim.log.levels.ERROR
-        )
-        return
       end
-
-      notify(
-        string.format("renamed (%d file%s updated)", #res.done, #res.done == 1 and "" or "s"),
-        vim.log.levels.INFO
-      )
+      confirm_and_apply(ctx, ix, req)
     end)
   end)
 end
