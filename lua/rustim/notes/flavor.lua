@@ -5,7 +5,8 @@ local text = require("rustim.notes.text")
 local uv = vim.uv
 local M = {}
 
-local GFM_MARKERS = { ".git", ".jj", ".github" }
+-- git stores `.git` as a file in worktrees and submodules; the others only mean something as folders.
+local GFM_MARKERS = { { name = ".git" }, { name = ".jj", type = "directory" }, { name = ".github", type = "directory" } }
 
 local BYTE_SPACE = 32
 local BYTE_HYPHEN = 45
@@ -98,25 +99,6 @@ local function canon_literal(p)
   return p
 end
 
-local function add_home(homes, candidate)
-  if candidate and candidate ~= "" then
-    local canon = canon_literal(uv.fs_realpath(candidate) or candidate)
-    if canon then homes[canon] = true end
-  end
-end
-
-local function home_roots()
-  local homes = {}
-  -- Check both env HOME and os_homedir so overridden environments and real homes are both rejected.
-  add_home(homes, vim.env.HOME)
-  add_home(homes, uv.os_homedir())
-  return homes
-end
-
-local function is_excluded_root(canon_dir, homes)
-  return not canon_dir or platform.is_fs_root(canon_dir) or homes[canon_dir] == true
-end
-
 local function start_dir(path)
   if type(path) ~= "string" or path == "" then return nil end
   local cur = canon_literal(path)
@@ -137,10 +119,14 @@ local function start_dir(path)
   return nil
 end
 
-local function has_any_marker(dir, markers)
-  for _, marker in ipairs(markers) do
-    -- fs_stat accepts files as well as directories because git worktrees store .git as a file.
-    if uv.fs_stat(dir .. "/" .. marker) then
+local function has_marker(dir, marker)
+  local st = uv.fs_stat(dir .. "/" .. marker.name)
+  return st ~= nil and (not marker.type or st.type == marker.type)
+end
+
+local function has_gfm_marker(dir)
+  for _, marker in ipairs(GFM_MARKERS) do
+    if has_marker(dir, marker) then
       return true
     end
   end
@@ -148,25 +134,29 @@ local function has_any_marker(dir, markers)
 end
 
 --- Walk up from `path`'s folder to detect the note flavor and canonical root.
---- Returns ("obsidian", root) for .obsidian, ("gfm", root) for .git/.jj/.github,
---- preferring .obsidian when both exist in the same folder, or ("gfm", nil).
+--- Returns ("obsidian", root) for the nearest enclosing .obsidian, else
+--- ("gfm", root) for the nearest .git/.jj/.github, else ("gfm", nil).
 ---@param path string|nil
 ---@return string, string|nil
 function M.detect(path)
+  -- Required here because vault requires this module while loading.
+  local vault = require("rustim.notes.vault")
   local cur = start_dir(path)
-  local homes = home_roots()
-  while cur and not is_excluded_root(cur, homes) do
-    if uv.fs_stat(cur .. "/.obsidian") then
+  local repo_root
+  while cur and not vault.excluded_root(cur) do
+    -- Obsidian treats everything below `.obsidian` as one vault, so a nearer
+    -- repository must not split it and hide the vault's links from a rename.
+    if has_marker(cur, { name = ".obsidian", type = "directory" }) then
       return "obsidian", cur
     end
-    if has_any_marker(cur, GFM_MARKERS) then
-      return "gfm", cur
+    if not repo_root and has_gfm_marker(cur) then
+      repo_root = cur
     end
     local parent = canon_literal(vim.fs.dirname(cur))
     if not parent or parent == cur then break end
     cur = parent
   end
-  return "gfm", nil
+  return "gfm", repo_root
 end
 
 return M
