@@ -397,17 +397,17 @@ T.test("updated links all resolve to target in post-move index", function()
     ["sub/a.md"] = "[[old]] [[old#Intro|Hi]] [md](../dir/old.md#intro) ![[old#^b1]]",
   }
   local ix = build_ix(files, "obsidian")
-  local plan, err = rename.plan(ix, note_req("dir/old.md", "target/dup.md"))
+  local plan, err = rename.plan(ix, note_req("dir/old.md", "dest/dup.md"))
   assert(plan, err)
   local updated = check_plan_edits(files, plan)
 
   ix:remove("dir/old.md")
-  ix:set("target/dup.md", text.lines(files["dir/old.md"]))
+  ix:set("dest/dup.md", text.lines(files["dir/old.md"]))
   ix:set("sub/a.md", text.lines(updated["sub/a.md"]))
   T.eq(#ix.docs["sub/a.md"].links, 4)
   for _, span in ipairs(ix.docs["sub/a.md"].links) do
     local hit = resolve.link(ix, "sub/a.md", span)
-    assert(hit and hit.rel == "target/dup.md", "link failed to resolve: " .. vim.inspect(span))
+    assert(hit and hit.rel == "dest/dup.md", "link failed to resolve: " .. vim.inspect(span))
   end
 end)
 
@@ -1465,4 +1465,122 @@ T.test("ui reports singular and zero skipped counts and refuses invalid contexts
 
   vim.cmd("enew!")
   vim.api.nvim_buf_delete(buf, { force = true })
+end)
+
+local function build(files, flavor)
+  local root = T.vault(files)
+  local ix = index.new(root, flavor or "obsidian")
+  for rel, content in pairs(files) do
+    ix:set(rel, text.lines(content))
+  end
+  ix.ready = true
+  return ix, root
+end
+
+local function slurp(path)
+  local fd = io.open(path, "rb")
+  if not fd then
+    return nil
+  end
+  local data = fd:read("*a")
+  fd:close()
+  return data
+end
+
+-- A refused plan is an acceptable answer wherever the rename cannot be done safely.
+local function rename_note(ix, from, to)
+  local plan = rename.plan(ix, { kind = "note", from = from, to = to })
+  if not plan then
+    return nil
+  end
+  return rename.apply(ix, plan)
+end
+
+local function resolved_links(ix, rel)
+  local out = {}
+  for i, span in ipairs(ix.docs[rel].links) do
+    local hit = resolve.link(ix, rel, span)
+    out[i] = hit and hit.rel or "(unresolved)"
+  end
+  return out
+end
+
+-- An open, never saved buffer at the destination must not strand the source buffer: its next :w would recreate the old note.
+T.test("rename onto the name of an open unwritten buffer leaves no buffer on the old path", function()
+  local ix, root = build({ ["a.md"] = "# A\n" })
+  local source = vim.fn.bufadd(root .. "/a.md")
+  vim.fn.bufload(source)
+  local ghost = vim.fn.bufadd(root .. "/b.md")
+  vim.fn.bufload(ghost)
+
+  local result = rename_note(ix, "a.md", "b.md")
+  local moved = slurp(root .. "/a.md") == nil
+  local name = vim.api.nvim_buf_is_valid(source) and vim.api.nvim_buf_get_name(source) or ""
+  for _, buf in ipairs({ source, ghost }) do
+    if vim.api.nvim_buf_is_valid(buf) then
+      vim.api.nvim_buf_delete(buf, { force = true })
+    end
+  end
+  assert(not (moved and name == root .. "/a.md"),
+    "file moved but its buffer still points at a.md: " .. vim.inspect(result and result.failed))
+end)
+
+-- The file changed on disk after indexing; the old link position is now code and must not be rewritten.
+T.test("rename with a stale index does not rewrite a fenced code block", function()
+  local ix, root = build({ ["a.md"] = "# A\n", ["doc.md"] = "intro\n[[a]]\n" })
+  local changed = "```\n[[a]]\n```\n"
+  local fd = assert(io.open(root .. "/doc.md", "wb"))
+  fd:write(changed)
+  fd:close()
+  rename_note(ix, "a.md", "b.md")
+  T.eq(slurp(root .. "/doc.md"), changed)
+end)
+
+-- `#` starts an anchor inside [[...]], so the rewritten link must still name the renamed note or the rename be refused.
+T.test("rename to a name containing # does not break wikilinks", function()
+  local ix = build({ ["a.md"] = "# A\n", ["doc.md"] = "[[a]]\n" })
+  local result = rename_note(ix, "a.md", "C# tips.md")
+  if result then
+    T.eq(resolved_links(ix, "doc.md"), { "C# tips.md" })
+  end
+end)
+
+-- A link written as an alias still resolves after the rename, and its visible words are the user's prose.
+T.test("rename keeps the visible text of a link written as an alias", function()
+  local ix, root = build({
+    ["a.md"] = "---\naliases: [Nickname]\n---\n",
+    ["doc.md"] = "Ask [[Nickname]] today.\n",
+  })
+  rename_note(ix, "a.md", "b.md")
+  local after = slurp(root .. "/doc.md")
+  assert(after == "Ask [[Nickname]] today.\n" or after == "Ask [[b|Nickname]] today.\n",
+    "visible text changed: " .. vim.inspect(after))
+end)
+
+-- Obsidian keeps every link on the same file: moving a note must not make its own [[b]] mean another b.
+T.test("moving a note keeps its bare wikilinks on the same target", function()
+  local ix = build({
+    ["x/a.md"] = "[[b]]\n",
+    ["x/b.md"] = "# X\n",
+    ["y/b.md"] = "# Y\n",
+  })
+  local result = rename_note(ix, "x/a.md", "y/a.md")
+  assert(result, "plan refused")
+  T.eq(resolved_links(ix, "y/a.md"), { "x/b.md" })
+end)
+
+-- A first path segment with a colon reads as a URL scheme, so the new destination needs `./` or encoding.
+T.test("rename to a name containing a colon keeps Markdown links local", function()
+  local ix = build({ ["a.md"] = "# A\n", ["doc.md"] = "[x](a.md)\n" }, "gfm")
+  local result = rename_note(ix, "a.md", "re:plan.md")
+  if result then
+    T.eq(resolved_links(ix, "doc.md"), { "re:plan.md" })
+  end
+end)
+
+-- Listing skips `target/`, so moving a note there drops it from the index and breaks every link to it.
+T.test("rename into a folder that is never indexed is refused", function()
+  local ix = build({ ["a.md"] = "# A\n", ["doc.md"] = "[[a]]\n" })
+  local plan = rename.plan(ix, { kind = "note", from = "a.md", to = "target/a.md" })
+  T.eq(plan, nil)
 end)

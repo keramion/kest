@@ -102,6 +102,10 @@ local function resolves_uniquely(post_ix, from_rel, kind, target, expected_rel)
 end
 
 local function wiki_target(post_ix, from_rel, span, to_rel)
+  -- Keep the existing target (including aliases) when it still resolves uniquely to the destination.
+  if resolves_uniquely(post_ix, from_rel, span.kind, span.target, to_rel) then
+    return span.target
+  end
   local had_md = is_md(text.fold(span.target))
   local base = vim.fs.basename(to_rel)
   local bare = had_md and base or strip_md(base)
@@ -459,6 +463,13 @@ local function plan_note(ix, req)
   if not clean_to then
     return nil, terr
   end
+  -- Obsidian and Windows reject these in note names, and several break wikilink or URL syntax.
+  if clean_to:find("[%[%]#^|:]") then
+    return nil, "destination name cannot contain [, ], #, ^, |, or :"
+  end
+  if vault.excluded(clean_to) then
+    return nil, "destination folder is not indexed: " .. clean_to
+  end
   local to_path, twerr = vault.writable(ix.root, clean_to)
   if not to_path then
     return nil, twerr
@@ -470,26 +481,33 @@ local function plan_note(ix, req)
     return nil, "target already exists: " .. clean_to
   end
 
+  local profile = flavor.get(ix.flavor)
   local post_ix = post_move_index(ix, clean_from, clean_to)
   local grouped, order = group_backlinks(ix, clean_from)
 
   local edits = {}
-  local moved_lines
+  local moved_lines, moved_doc
   for _, rel in ipairs(order) do
     local lines, rerr = read_note_lines(ix, rel)
     if not lines then
       return nil, rerr
     end
+    -- Re-parse the freshly read lines so stale index offsets never rewrite code or moved text.
+    local fresh_doc = parse.document(lines, profile)
     if rel == clean_from then
       moved_lines = lines
+      moved_doc = fresh_doc
     end
-    local spans = span_lookup(ix.docs[rel])
+    local spans = span_lookup(fresh_doc)
     local effective_from = (rel == clean_from) and clean_to or rel
     local file_edits = {}
     for _, bl in ipairs(grouped[rel]) do
       local span = spans[bl.line .. ":" .. bl.col .. ":" .. bl.end_col]
+      if not span then
+        return nil, "index is out of sync with disk: " .. rel
+      end
       -- Empty-target links (`[[#h]]`, `[j](#h)`) point within the same file, so moving it keeps them valid.
-      if span and span.target and span.target ~= "" then
+      if span.target and span.target ~= "" then
         local line = lines[span.line + 1]
         if not line then
           return nil, "index is out of sync with disk: " .. rel
@@ -503,9 +521,14 @@ local function plan_note(ix, req)
           local new_target = wiki_target(post_ix, effective_from, span, clean_to)
           edit = { line = span.line, col = col, end_col = end_col, old = span.target, new = new_target }
         elseif span.kind == "link" or span.kind == "image" then
-          edit = md_edit(line, span, effective_from, clean_to)
-          if not edit then
-            return nil, "index is out of sync with disk: " .. rel
+          local decoded = percent_decode(span.target)
+          local is_direct_path = not inline.has_scheme(span.target)
+            and resolve.md_path(rel, decoded) == clean_from
+          if is_direct_path or not resolves_uniquely(post_ix, effective_from, span.kind, span.target, clean_to) then
+            edit = md_edit(line, span, effective_from, clean_to)
+            if not edit then
+              return nil, "index is out of sync with disk: " .. rel
+            end
           end
         end
         if edit and edit.old ~= edit.new then
@@ -519,36 +542,60 @@ local function plan_note(ix, req)
   end
 
   -- Moving across folders shifts the base directory for direct relative md links
-  -- and images inside the moved note; self-links were already handled above.
+  -- and images, and can change which file a same-folder-ranked wikilink picks.
   if vim.fs.dirname(clean_from) ~= vim.fs.dirname(clean_to) then
+    if not moved_lines then
+      local rerr
+      moved_lines, rerr = read_note_lines(ix, clean_from)
+      if not moved_lines then
+        return nil, rerr
+      end
+      moved_doc = parse.document(moved_lines, profile)
+    end
     local file_edits = edits[clean_from] or {}
-    for _, span in ipairs(ix.docs[clean_from].links) do
-      if (span.kind == "link" or span.kind == "image")
-        and span.target
-        and span.target ~= ""
-        and not inline.has_scheme(span.target)
-      then
-        local decoded = percent_decode(span.target)
-        if decoded:sub(1, 1) ~= "/" then
+    for _, span in ipairs(moved_doc.links) do
+      if span.target and span.target ~= "" then
+        if span.kind == "wiki" or span.kind == "embed" then
           local hit = resolve.link(ix, clean_from, span)
-          if hit and hit.rel ~= clean_from and resolve.md_path(clean_from, decoded) == hit.rel then
-            if not moved_lines then
-              local rerr
-              moved_lines, rerr = read_note_lines(ix, clean_from)
-              if not moved_lines then
-                return nil, rerr
+          if hit and hit.rel ~= clean_from then
+            local after = resolve.link(post_ix, clean_to, span)
+            if not after or after.rel ~= hit.rel then
+              local line = moved_lines[span.line + 1]
+              if not line then
+                return nil, "index is out of sync with disk: " .. clean_from
+              end
+              local col, end_col = wiki_target_range(line, span)
+              if not col then
+                return nil, "index is out of sync with disk: " .. clean_from
+              end
+              local new_target = wiki_target(post_ix, clean_to, span, hit.rel)
+              if span.target ~= new_target then
+                file_edits[#file_edits + 1] = {
+                  line = span.line,
+                  col = col,
+                  end_col = end_col,
+                  old = span.target,
+                  new = new_target,
+                }
               end
             end
-            local line = moved_lines[span.line + 1]
-            if not line then
-              return nil, "index is out of sync with disk: " .. clean_from
-            end
-            local edit = md_edit(line, span, clean_to, hit.rel)
-            if not edit then
-              return nil, "index is out of sync with disk: " .. clean_from
-            end
-            if edit.old ~= edit.new then
-              file_edits[#file_edits + 1] = edit
+          end
+        elseif (span.kind == "link" or span.kind == "image") and not inline.has_scheme(span.target) then
+          local decoded = percent_decode(span.target)
+          if decoded:sub(1, 1) ~= "/" then
+            local hit = resolve.link(ix, clean_from, span)
+            if hit and hit.rel ~= clean_from and resolve.md_path(clean_from, decoded) == hit.rel then
+              local line = moved_lines[span.line + 1]
+              if not line then
+                return nil, "index is out of sync with disk: " .. clean_from
+              end
+              local edit = md_edit(line, span, clean_to, hit.rel)
+              if not edit then
+                return nil, "index is out of sync with disk: " .. clean_from
+              end
+              if edit.old ~= edit.new then
+                file_edits[#file_edits + 1] = edit
+              end
             end
           end
         end
@@ -646,11 +693,14 @@ local function plan_heading(ix, req)
         return nil, lerr
       end
     end
-    local spans = span_lookup(ix.docs[rel])
+    local spans = span_lookup(parse.document(lines, profile))
     local file_edits = edits[rel] or {}
     for _, bl in ipairs(grouped[rel]) do
       local span = spans[bl.line .. ":" .. bl.col .. ":" .. bl.end_col]
-      if span and span.anchor and span.anchor ~= "" then
+      if not span then
+        return nil, "index is out of sync with disk: " .. rel
+      end
+      if span.anchor and span.anchor ~= "" then
         local overlaps_heading = rel == clean_rel
           and span.line == req.line
           and span.s < h_edit.end_col
@@ -1162,6 +1212,9 @@ function M.apply(ix, plan)
         fail(move_to, "destination already exists")
       elseif has_modified_buffer(tp) then
         fail(move_to, "destination buffer has unsaved changes")
+      -- Refuse any loaded buffer at the destination so nvim_buf_set_name cannot fail with E95 after the move.
+      elseif loaded_buffers_for(tp)[1] then
+        fail(move_to, "destination buffer is already open")
       else
         to_path = tp
       end

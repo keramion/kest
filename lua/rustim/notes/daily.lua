@@ -53,6 +53,8 @@ local function target_time(offset)
   -- Shift calendar day rather than adding 86400s so DST transitions keep the right date.
   local t = os.date("*t")
   t.day = t.day + math.floor(offset)
+  -- Clear today's DST flag so mktime picks the right offset for the target date.
+  t.isdst = nil
   local ok, when = pcall(os.time, t)
   if not ok or type(when) ~= "number" then
     return nil, "day offset out of range"

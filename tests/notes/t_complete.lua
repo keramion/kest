@@ -478,3 +478,16 @@ T.test("completed heading with brackets or a pipe still resolves", function()
     T.eq(hit and hit.line, 1, link)
   end
 end)
+
+-- Completing inside an existing link must not close it early and leave `#Sec]]` behind as stray text.
+T.test("note completion before an existing #anchor does not add ]]", function()
+  local root = T.vault({ ["Alpha.md"] = "## Sec\n", ["doc.md"] = "" })
+  local ix = index.new(root, "obsidian")
+  ix:set("Alpha.md", { "## Sec" })
+  ix:set("doc.md", { "" })
+  ix.ready = true
+  local line = "[[Al#Sec]]"
+  local items = complete.items(ix, "doc.md", line, 0, 4)
+  T.eq(#items, 1)
+  T.eq(items[1].textEdit.newText, "Alpha")
+end)

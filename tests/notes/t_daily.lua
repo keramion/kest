@@ -459,3 +459,22 @@ T.test("open and insert_template explain when no vault is configured or detected
     T.eq(vim.api.nvim_buf_get_lines(buf, 0, -1, false), { "hello" })
   end)
 end)
+
+-- A day offset is calendar arithmetic; carrying today's DST flag to a winter date turns 00:30 into the day before.
+T.test("daily offset across a DST change opens the right date", function()
+  local daily = require("rustim.notes.daily")
+  local root = T.vault({})
+  local old_tz, old_date = vim.env.TZ, os.date
+  vim.env.TZ = "Europe/Berlin"
+  os.date = function(fmt, time)
+    if fmt == "*t" and time == nil then
+      return { year = 2026, month = 7, day = 15, hour = 0, min = 30, sec = 0, isdst = true }
+    end
+    return old_date(fmt, time)
+  end
+  local ok, path = pcall(daily.open, { root = root }, 150)
+  os.date = old_date
+  vim.env.TZ = old_tz
+  assert(ok, path)
+  T.eq(vim.fs.basename(path), "2026-12-12.md")
+end)
