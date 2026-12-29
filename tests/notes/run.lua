@@ -3,6 +3,10 @@
 local here = vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h")
 local root = vim.fn.fnamemodify(here, ":h:h")
 vim.opt.rtp:prepend(root)
+-- Neovim's own Markdown ftplugin starts treesitter and raises when no parser is
+-- installed, as under --clean. The plugin does not depend on parsers, so tests
+-- run without ftplugins.
+vim.cmd("filetype plugin indent off")
 package.path = here .. "/?.lua;" .. package.path
 
 local T = require("helpers")
