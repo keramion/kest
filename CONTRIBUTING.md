@@ -8,8 +8,8 @@ Thanks for helping. A few rules keep rustim safe and readable.
   `exrc`/`modeline` being off, or the "remote files are never trusted" rule.
 - Anything that starts a program must say where its arguments come from, and why
   a hostile file, repository or remote machine cannot choose that program.
-- Security problems: please report them privately to the maintainer (GitHub:
-  rezaie01) before opening a public issue.
+- Security problems: please report them privately, as [SECURITY.md](SECURITY.md)
+  describes, not in a public issue.
 
 ## Code style
 
