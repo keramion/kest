@@ -21,7 +21,7 @@ has three goals:
 
 Requires **Neovim >= 0.12.3** (fix for CVE-2026-11487). Runs the same on Linux
 (WSL included) and macOS (Intel and Apple Silicon), in any terminal (see
-[USERGUIDE §10c](USERGUIDE.md)). Native Windows is planned, not supported yet:
+[USERGUIDE §10d](USERGUIDE.md)). Native Windows is planned, not supported yet:
 see [docs/ROADMAP.md](docs/ROADMAP.md).
 
 You do **not** need Homebrew to install rustim: prebuilt release archives (and
@@ -120,6 +120,9 @@ nothing unless you pass `--prebuilt`.
   limits and the security model are in [docs/REMOTE.md](docs/REMOTE.md).
 - **Trust-gated Rust IDE**: rust-analyzer, CodeLens run/debug, neotest,
   crates.nvim, codelldb. Nothing runs in an untrusted folder.
+- **Markdown notes** for Obsidian vaults and GitHub repositories: live preview
+  in the editor, `[[links]]`, backlinks, tags, daily notes, templates and
+  rename that updates links ([USERGUIDE §10c](USERGUIDE.md#10c-markdown-notes)).
 - **Multi-buffer editing** (quicker.nvim, grug-far.nvim), **Jujutsu** support,
   three built-in themes, blink.cmp completion built from source.
 
@@ -193,6 +196,7 @@ git diff lazy-lock.json
 export XDG_STATE_HOME=/tmp/nvim-test-state NVIM_LOG_FILE=/tmp/nvim-test.log
 nvim --headless --clean -u NONE -l tests/run.lua
 nvim --headless --clean -u NONE -l tests/themes.lua
+sh tests/notes/run.sh                                 # Markdown notes, in private folders
 nvim --headless -c "luafile tests/integration.lua" -c "qa!"
 nvim --headless -c "luafile tests/rust_e2e.lua" -c "qa!"   # real rust-analyzer, cargo, codelldb; 1-2 min
 ```

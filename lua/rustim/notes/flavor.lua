@@ -1,0 +1,147 @@
+-- Flavor profiles, root detection, and GitHub-style heading anchors for rustim notes.
+local roots = require("rustim.notes.roots")
+local text = require("rustim.notes.text")
+
+local uv = vim.uv
+local M = {}
+
+-- git stores `.git` as a file in worktrees and submodules; the others only mean something as folders.
+local GFM_MARKERS = { { name = ".git" }, { name = ".jj", type = "directory" }, { name = ".github", type = "directory" } }
+
+local BYTE_SPACE = 32
+local BYTE_HYPHEN = 45
+local BYTE_0 = 48
+local BYTE_9 = 57
+local BYTE_UNDERSCORE = 95
+local BYTE_A = 97
+local BYTE_Z = 122
+
+M.profiles = {
+  obsidian = {
+    name = "obsidian",
+    wikilinks = true,
+    tags = true,
+    mark = true,
+    comments = true,
+    block_ids = true,
+    emoji = false,
+    hard_breaks = true,
+    callouts = "all",
+  },
+  gfm = {
+    name = "gfm",
+    wikilinks = false,
+    tags = false,
+    mark = false,
+    comments = false,
+    block_ids = false,
+    emoji = true,
+    hard_breaks = false,
+    callouts = "github",
+  },
+}
+
+--- Return the named flavor profile, defaulting to gfm for unknown names.
+---@param name string|nil
+---@return table
+function M.get(name)
+  return M.profiles[name] or M.profiles.gfm
+end
+
+--- Convert heading text into a GitHub anchor slug.
+---@param s string
+---@return string
+function M.slug(s)
+  local folded = text.fold(s)
+  local pos = vim.str_utf_pos(folded)
+  local out = {}
+  local len = #folded
+
+  for i = 1, #pos do
+    local start_idx = pos[i]
+    local end_idx = pos[i + 1] and (pos[i + 1] - 1) or len
+    local ch = folded:sub(start_idx, end_idx)
+    local b = ch:byte(1)
+
+    if b < 128 then
+      if (b >= BYTE_A and b <= BYTE_Z)
+        or (b >= BYTE_0 and b <= BYTE_9)
+        or b == BYTE_HYPHEN
+        or b == BYTE_UNDERSCORE
+      then
+        out[#out + 1] = ch
+      elseif b == BYTE_SPACE then
+        -- Spaces stay one-for-one so removed punctuation between spaces yields "--".
+        out[#out + 1] = "-"
+      end
+    else
+      -- charclass 0 is blank, 1 is punctuation, and 3 is emoji; other Unicode characters are kept.
+      local cls = vim.fn.charclass(ch)
+      if cls ~= 0 and cls ~= 1 and cls ~= 3 then
+        out[#out + 1] = ch
+      end
+    end
+  end
+
+  return table.concat(out)
+end
+
+local function start_dir(path)
+  if type(path) ~= "string" or path == "" then return nil end
+  local cur = roots.canon(path)
+  -- Walk up to the first existing ancestor so symlinks resolve even for unsaved files in new subfolders.
+  while cur and cur ~= "" do
+    local real = uv.fs_realpath(cur)
+    if real then
+      local st = uv.fs_stat(real)
+      if st and st.type == "directory" then
+        return roots.canon(real)
+      end
+      return roots.canon(vim.fs.dirname(real))
+    end
+    local parent = vim.fs.dirname(cur)
+    if not parent or parent == cur then break end
+    cur = parent
+  end
+  return nil
+end
+
+local function has_marker(dir, marker)
+  local st = uv.fs_stat(dir .. "/" .. marker.name)
+  return st ~= nil and (not marker.type or st.type == marker.type)
+end
+
+local function has_gfm_marker(dir)
+  for _, marker in ipairs(GFM_MARKERS) do
+    if has_marker(dir, marker) then
+      return true
+    end
+  end
+  return false
+end
+
+--- Walk up from `path`'s folder to detect the note flavor and canonical root.
+--- Returns ("obsidian", root) for the nearest enclosing .obsidian, else
+--- ("gfm", root) for the nearest .git/.jj/.github, else ("gfm", nil).
+---@param path string|nil
+---@return string, string|nil
+function M.detect(path)
+  local cur = start_dir(path)
+  local repo_root
+  while cur and not roots.excluded(cur) do
+    -- Obsidian treats everything below `.obsidian` as one vault, so a nearer
+    -- repository must not split it and hide the vault's links from a rename.
+    if has_marker(cur, { name = ".obsidian", type = "directory" }) then
+      return "obsidian", cur
+    end
+    if not repo_root and has_gfm_marker(cur) then
+      repo_root = cur
+    end
+    local parent = roots.canon(vim.fs.dirname(cur))
+    if not parent or parent == cur then break end
+    cur = parent
+  end
+  return "gfm", repo_root
+end
+
+return M
