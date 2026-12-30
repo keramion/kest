@@ -112,6 +112,9 @@ return {
         { "<leader>u", group = "UI" },
         { "<leader>x", group = "Quickfix / Loclist" },
       }
+      if vim.g.rustim_notes ~= false then
+        table.insert(spec, 6, { "<leader>n", group = "Notes" })
+      end
       if vim.g.have_nerd_font ~= false then
         return { spec = spec }
       end
