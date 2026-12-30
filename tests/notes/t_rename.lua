@@ -1056,6 +1056,51 @@ T.test("apply copies where hard links fail and aborts edits when the move fails"
   T.eq(read_file(root .. "/ref.md"), "See [[new]].\n")
 end)
 
+T.test("apply rolls back the move when the source cannot be unlinked", function()
+  local uv = vim.uv
+  for _, case in ipairs({ "hard link", "copy fallback" }) do
+    local files = {
+      ["a.md"] = "# A\n\nbody\n",
+      ["other.md"] = "See [[a]].\n",
+    }
+    local ix, root = build_ix(files, "obsidian")
+    local plan = assert(rename.plan(ix, note_req("a.md", "sub/b.md")))
+    assert(plan.edits["other.md"], "plan must rewrite other.md")
+
+    local orig_link, orig_unlink = uv.fs_link, uv.fs_unlink
+    local linked, dest_existed = nil, false
+    uv.fs_link = function(src, dst)
+      if case == "copy fallback" then
+        linked = false
+        return nil, "EXDEV", "EXDEV"
+      end
+      local ok, err, name = orig_link(src, dst)
+      linked = ok == true
+      return ok, err, name
+    end
+    uv.fs_unlink = function(path)
+      if path == root .. "/a.md" then
+        dest_existed = uv.fs_lstat(root .. "/sub/b.md") ~= nil
+        return nil, "EACCES: permission denied", "EACCES"
+      end
+      return orig_unlink(path)
+    end
+    local ok, res = pcall(rename.apply, ix, plan)
+    uv.fs_link, uv.fs_unlink = orig_link, orig_unlink
+    assert(ok, res)
+
+    T.eq(linked, case == "hard link", case .. ": wrong move path")
+    assert(dest_existed, case .. ": destination must exist before the source is unlinked")
+    T.eq(res.done, {}, case)
+    assert(#res.failed > 0, case .. ": expected a failure")
+    assert(has_failed_for(res, "a.md"), case .. ": expected move failure: " .. vim.inspect(res))
+    T.eq(read_file(root .. "/a.md"), files["a.md"], case)
+    T.eq(uv.fs_lstat(root .. "/sub/b.md"), nil, case .. ": destination must be removed")
+    T.eq(uv.fs_lstat(root .. "/sub"), nil, case .. ": created folder must be removed")
+    T.eq(read_file(root .. "/other.md"), files["other.md"], case)
+  end
+end)
+
 T.test("apply rewrites via sibling .rustim-tmp files and preserves modes and line endings", function()
   local files = {
     ["old.md"] = "\xef\xbb\xbf# Old\r\n[[old]]\r\n",
