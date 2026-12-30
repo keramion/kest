@@ -1,5 +1,7 @@
 -- End-to-end integration test against the real init.lua and installed lazy.nvim plugins.
--- Run with:
+-- Run with (copy lazy-lock.applied so lock_sync does not rewrite lazy-lock.json):
+--   mkdir -p /tmp/nvim-test-state/nvim
+--   [ -f ~/.local/state/nvim/lazy-lock.applied ] && cp ~/.local/state/nvim/lazy-lock.applied /tmp/nvim-test-state/nvim/
 --   XDG_STATE_HOME=/tmp/nvim-test-state nvim --headless -c "luafile tests/integration.lua" -c "qa!"
 
 local passed, failed = 0, 0

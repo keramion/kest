@@ -1,0 +1,93 @@
+name: Tests
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            deps_os: linux
+            deps_arch: x86_64
+          - os: macos-15
+            deps_os: macos
+            deps_arch: arm64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Neovim from deps.lock
+        shell: sh
+        env:
+          DEPS_OS: ${{ matrix.deps_os }}
+          DEPS_ARCH: ${{ matrix.deps_arch }}
+        run: |
+          set -eu
+          line=$(awk -v os="$DEPS_OS" -v arch="$DEPS_ARCH" '$1 == "nvim" && $3 == os && $4 == arch { print; exit }' deps.lock)
+          if [ -z "$line" ]; then
+            echo "no nvim entry in deps.lock for $DEPS_OS/$DEPS_ARCH" >&2
+            exit 1
+          fi
+          sha=$(printf '%s\n' "$line" | awk '{ print $6 }')
+          url=$(printf '%s\n' "$line" | awk '{ print $7 }')
+          archive="$RUNNER_TEMP/nvim.tar.gz"
+          curl -fsSL --retry 3 "$url" -o "$archive"
+          if command -v shasum >/dev/null 2>&1; then
+            printf '%s  %s\n' "$sha" "$archive" | shasum -a 256 -c -
+          else
+            printf '%s  %s\n' "$sha" "$archive" | sha256sum -c -
+          fi
+          mkdir -p "$RUNNER_TEMP/nvim"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/nvim"
+          rm -f "$archive"
+          nvim_bin=$(find "$RUNNER_TEMP/nvim" -type f -name nvim -path '*/bin/nvim' | head -n 1)
+          if [ -z "$nvim_bin" ]; then
+            echo "extracted archive did not contain bin/nvim" >&2
+            exit 1
+          fi
+          printf '%s\n' "$(dirname "$nvim_bin")" >> "$GITHUB_PATH"
+
+      - name: Ensure ripgrep is installed
+        shell: sh
+        env:
+          DEPS_OS: ${{ matrix.deps_os }}
+        run: |
+          set -eu
+          if command -v rg >/dev/null 2>&1; then
+            rg --version | head -n 1
+            exit 0
+          fi
+          if [ "$DEPS_OS" = "linux" ]; then
+            sudo apt-get update
+            sudo apt-get install -y ripgrep
+          else
+            brew install ripgrep
+          fi
+
+      - name: Run offline test suites
+        shell: sh
+        env:
+          XDG_STATE_HOME: ${{ runner.temp }}/state
+          NVIM_LOG_FILE: ${{ runner.temp }}/nvim.log
+        run: |
+          set -eu
+          mkdir -p "$XDG_STATE_HOME"
+          nvim --version | head -n 1
+          sh tests/notes/run.sh
+          nvim --headless --clean -u NONE -l tests/run.lua
+          nvim --headless --clean -u NONE -l tests/themes.lua
