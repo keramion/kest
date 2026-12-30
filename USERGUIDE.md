@@ -357,7 +357,7 @@ Works in a **trusted** repository that has a `.jj` folder (jj's repo config can 
 
 Markdown files get Obsidian-like abilities, written in Lua and built in: no extra plugin, nothing to install, no `:Trust` needed (nothing from a folder of notes is ever run).
 
-**Which files belong together (the vault).** rustim walks up from the note: a folder with `.obsidian` is an **Obsidian** vault, one with `.git`, `.jj` or `.github` is read as **GitHub** Markdown. A note with neither is rendered and checked on its own; its folder is not scanned. `$HOME`, `/` and the folders above `$HOME` are never indexed. To reach one vault from anywhere, set `RUSTIM_NOTES_VAULT=~/notes` or `vim.g.rustim_notes = { vault = "~/notes" }`.
+**Which files belong together (the vault).** rustim walks up from the note: a folder with `.obsidian` is an **Obsidian** vault, one with `.git`, `.jj` or `.github` is read as **GitHub** Markdown. `.obsidian` always wins over the others, even when it sits further up (a `.git` folder inside an Obsidian vault does not split it). In a code repository, folders that git ignores are indexed too, up to the file limit below; otherwise a link into them would look broken. A note with neither is rendered and checked on its own; its folder is not scanned. `$HOME`, `/` and the folders above `$HOME` are never indexed. To reach one vault from anywhere, set `RUSTIM_NOTES_VAULT=~/notes` or `vim.g.rustim_notes = { vault = "~/notes" }`.
 
 | Flavor | Reads | Links resolve |
 |---|---|---|
@@ -388,7 +388,7 @@ In a note, `gd` follows a link, `K` previews it, `gx` opens a web or mail addres
 
 **Daily notes and templates** follow the vault's Obsidian settings (`.obsidian/daily-notes.json` and `templates.json`: folder, date format, template). Without them, the daily note is `YYYY-MM-DD.md` at the top of the vault and there are no templates. An existing note is never overwritten.
 
-**Limits.** 20,000 files per vault and 2 MiB per note; folders named `.git`, `.jj`, `.obsidian`, `.trash`, `node_modules` and `target` are skipped. The parser covers everyday Markdown, not all of CommonMark: indented code blocks count as text (a rename also rewrites links there), and emoji codes such as `:smile:` stay as typed. Files opened over SSH are only rendered.
+**Limits.** 20,000 files per vault and 2 MiB per note; folders named `.git`, `.jj`, `.obsidian`, `.trash`, `node_modules` and `target` are skipped. The parser covers everyday Markdown, not all of CommonMark: indented code blocks count as text (a rename also rewrites links there), and emoji codes such as `:smile:` stay as typed. Files opened over SSH are only rendered: they get the rendering toggle (`Space n v`) and the guarded `gx`, no other keys. A rename across files is not one transaction: a failure is reported per file and the files already changed stay changed, so keep the vault under version control. Daily notes and templates use the configured vault; every other command uses the vault of the current note. A note of several thousand lines is re-read once after a typing pause and on save, not on every key.
 
 **Turn it off** with `vim.g.rustim_notes = false`, set in `init.lua` above the notes setup line.
 
