@@ -74,39 +74,34 @@ local CONCEALED = {
 -- Kinds that stay as written.
 local HIGHLIGHTED = { url = LINK, tag = TAG }
 
--- The shapes every mark is built from, bound to one row.
-local function drawer(out, row)
-  local function add(col, mark)
-    out[#out + 1] = { row, col, mark }
+-- Primitives every mark is built from; kept flat to avoid closure allocations
+-- on lines with thousands of spans.
+local function conceal(out, row, s, e)
+  if e > s then
+    out[#out + 1] = { row, s, { end_col = e, conceal = "" } }
   end
-  local function conceal(s, e)
-    if e > s then
-      add(s, { end_col = e, conceal = "" })
-    end
+end
+
+local function paint(out, row, s, e, group)
+  if e > s then
+    out[#out + 1] = { row, s, { end_col = e, hl_group = group } }
   end
-  local function paint(s, e, group)
-    if e > s then
-      add(s, { end_col = e, hl_group = group })
-    end
-  end
-  local function virtual(col, text, group, pos, e)
-    add(col, { end_col = e, virt_text = { { text, group } }, virt_text_pos = pos })
-  end
-  return add, conceal, paint, virtual
+end
+
+local function virtual(out, row, col, text, group, pos, e)
+  out[#out + 1] = { row, col, { end_col = e, virt_text = { { text, group } }, virt_text_pos = pos } }
 end
 
 local function quote_marks(out, row, line, depth, opts)
-  local _, _, _, virtual = drawer(out, row)
   local at = 0
   -- The first `>` of a quoted line are its markers; later ones are content.
   for _ = 1, depth do
     at = line:find(">", at + 1, true)
-    virtual(at - 1, opts.nerd and QUOTE_BAR or QUOTE_TEXT, QUOTE, "overlay", at)
+    virtual(out, row, at - 1, opts.nerd and QUOTE_BAR or QUOTE_TEXT, QUOTE, "overlay", at)
   end
 end
 
 local function heading_marks(out, row, line, l, limit)
-  local _, conceal, paint = drawer(out, row)
   local from = l.text_col + l.level
   local closing = parse.closing_hashes(line, from)
   if closing and closing >= limit then
@@ -114,15 +109,14 @@ local function heading_marks(out, row, line, l, limit)
   end
   local stop = closing or limit
   local start = math.min((line:find("[^ \t]", from + 1) or #line + 1) - 1, stop)
-  conceal(l.text_col, start)
-  paint(start, stop, "RustimNotesH" .. l.level)
+  conceal(out, row, l.text_col, start)
+  paint(out, row, start, stop, "RustimNotesH" .. l.level)
   if closing then
-    conceal(closing, limit)
+    conceal(out, row, closing, limit)
   end
 end
 
 local function task_marks(out, row, l, opts)
-  local _, conceal, _, virtual = drawer(out, row)
   local state = l.task
   local icon, written
   if state == " " then
@@ -137,16 +131,15 @@ local function task_marks(out, row, l, opts)
   -- An overlay covers only its own width, so it would leave the end of a box
   -- with a wider or narrower state on screen.
   if vim.fn.strdisplaywidth(state) == 1 then
-    virtual(l.text_col, label, TASK, "overlay", e)
+    virtual(out, row, l.text_col, label, TASK, "overlay", e)
   else
-    conceal(l.text_col, e)
-    virtual(l.text_col, label, TASK, "inline")
+    conceal(out, row, l.text_col, e)
+    virtual(out, row, l.text_col, label, TASK, "inline")
   end
   return e
 end
 
 local function callout_marks(out, row, line, l, limit, opts)
-  local _, conceal, _, virtual = drawer(out, row)
   local fold = l.callout.fold
   local e = line:find("]", l.text_col + 1, true) + (fold and 1 or 0)
   if e > limit then
@@ -157,8 +150,8 @@ local function callout_marks(out, row, line, l, limit, opts)
   if fold then
     label = label .. " " .. (opts.nerd and FOLD_ICONS[fold] or fold)
   end
-  virtual(l.text_col, label, "RustimNotesCallout" .. name, "inline")
-  conceal(l.text_col, e)
+  virtual(out, row, l.text_col, label, "RustimNotesCallout" .. name, "inline")
+  conceal(out, row, l.text_col, e)
   return e
 end
 
@@ -168,8 +161,7 @@ local function block_marks(out, row, line, l, limit, opts)
   if l.kind == "heading" then
     heading_marks(out, row, line, l, limit)
   elseif l.kind == "hr" then
-    local _, _, _, virtual = drawer(out, row)
-    virtual(l.text_col, (opts.nerd and RULE_CHAR or RULE_TEXT):rep(opts.width), RULE, "overlay")
+    virtual(out, row, l.text_col, (opts.nerd and RULE_CHAR or RULE_TEXT):rep(opts.width), RULE, "overlay")
     return #line
   elseif l.task then
     return task_marks(out, row, l, opts)
@@ -180,25 +172,27 @@ local function block_marks(out, row, line, l, limit, opts)
 end
 
 local function span_marks(out, row, span, opts)
-  local add, conceal, paint = drawer(out, row)
-
   local style = CONCEALED[span.kind]
   if span.kind == "comment" then
-    conceal(span.s, span.e)
+    conceal(out, row, span.s, span.e)
   elseif HIGHLIGHTED[span.kind] then
-    paint(span.inner_s, span.inner_e, HIGHLIGHTED[span.kind])
+    paint(out, row, span.inner_s, span.inner_e, HIGHLIGHTED[span.kind])
   elseif style then
     if span.kind == "embed" then
-      add(span.s, {
-        virt_text = { { opts.nerd and EMBED_ICON or EMBED_TEXT, LINK } },
-        virt_text_pos = "inline",
-      })
+      out[#out + 1] = {
+        row,
+        span.s,
+        {
+          virt_text = { { opts.nerd and EMBED_ICON or EMBED_TEXT, LINK } },
+          virt_text_pos = "inline",
+        },
+      }
     end
-    conceal(span.s, span.inner_s)
+    conceal(out, row, span.s, span.inner_s)
     if style.group then
-      paint(span.inner_s, span.inner_e, style.group)
+      paint(out, row, span.inner_s, span.inner_e, style.group)
     end
-    conceal(span.inner_e, span.e)
+    conceal(out, row, span.inner_e, span.e)
   end
 end
 
@@ -217,12 +211,45 @@ end
 -- all it shows, such as `![](a.png)` or `==%%x%%==`, would leave no trace, so it
 -- stays as written together with everything inside it.
 local function draw_spans(out, row, line, spans, opts)
+  if #spans == 0 then
+    return
+  end
+  -- Without comments or overlapping spans, nothing inside a span can be hidden by
+  -- another, so sorting and building a byte-level visibility map is unnecessary.
+  local simple = true
+  local prev_e = 0
+  for i = 1, #spans do
+    local span = spans[i]
+    if span.kind == "comment" or span.s < prev_e then
+      simple = false
+      break
+    end
+    prev_e = span.e
+  end
+  if simple then
+    for i = 1, #spans do
+      local span = spans[i]
+      local style = CONCEALED[span.kind]
+      if style then
+        local at = line:find("[^ \t]", span.inner_s + 1)
+        if at and at <= span.inner_e then
+          span_marks(out, row, span, opts)
+        elseif style.group == LINK then
+          paint(out, row, span.s, span.e, LINK)
+        end
+      else
+        span_marks(out, row, span, opts)
+      end
+    end
+    return
+  end
+
   -- Inner constructs are shorter, so they are decided before their wrappers.
   local by_length = vim.list_slice(spans)
   table.sort(by_length, function(a, b)
     return a.e - a.s < b.e - b.s
   end)
-  local hidden, written = {}, {}
+  local hidden, written, written_set = {}, {}, {}
   local function set(s, e, value)
     for col = s, e - 1 do
       hidden[col] = value
@@ -238,6 +265,7 @@ local function draw_spans(out, row, line, spans, opts)
       else
         set(span.s, span.e, nil)
         written[#written + 1] = span
+        written_set[span] = true
       end
     end
   end
@@ -250,13 +278,12 @@ local function draw_spans(out, row, line, spans, opts)
     end
     return false
   end
-  local _, _, paint = drawer(out, row)
   for _, span in ipairs(spans) do
     if not inside_written(span) then
-      if vim.tbl_contains(written, span) then
+      if written_set[span] then
         local group = CONCEALED[span.kind].group
         if group == LINK then
-          paint(span.s, span.e, group)
+          paint(out, row, span.s, span.e, group)
         end
       else
         span_marks(out, row, span, opts)
@@ -267,13 +294,13 @@ end
 
 -- The spans that can be drawn in a table row: each must lie within one cell,
 -- because a pipe ends the cell even where it would otherwise continue a construct.
-local function cell_spans(line, cells, profile)
+local function cell_spans(line, cells, spans)
   local out = {}
   for _, cell in ipairs(cells) do
     out[#out + 1] = {}
   end
   local i = 1
-  for _, span in ipairs(inline.scan(line, profile)) do
+  for _, span in ipairs(spans) do
     while cells[i] and span.s >= cells[i].e do
       i = i + 1
     end
@@ -309,7 +336,7 @@ end
 
 -- What is to be drawn in each cell of a table row. The blanks around the content
 -- are left out of it, as padding typed for the source would defeat the alignment.
-local function row_layout(row, line, l, profile, opts)
+local function row_layout(row, line, l, scanned, opts)
   local limit = l.hidden_from or #line
   local cells = {}
   for _, cell in ipairs(l.table.cells) do
@@ -317,7 +344,7 @@ local function row_layout(row, line, l, profile, opts)
       cells[#cells + 1] = { s = cell.s, e = math.min(cell.e, limit) }
     end
   end
-  local spans = cell_spans(line, cells, profile)
+  local spans = cell_spans(line, cells, scanned)
   for i, cell in ipairs(cells) do
     local content = line:sub(cell.s + 1, cell.e)
     local lead = #content:match("^[ \t]*")
@@ -349,16 +376,15 @@ local function column_widths(tbl, layout)
 end
 
 local function table_marks(out, row, line, l, cells, widths, opts)
-  local _, conceal, _, virtual = drawer(out, row)
   local limit = l.hidden_from or #line
   local bar = opts.nerd and QUOTE_BAR or QUOTE_TEXT
   local function draw_bar(col)
     if col < limit and line:sub(col + 1, col + 1) == "|" then
-      virtual(col, bar, RULE, "overlay", col + 1)
+      virtual(out, row, col, bar, RULE, "overlay", col + 1)
     end
   end
   local function pad(col, count)
-    virtual(col, (" "):rep(count), nil, "inline")
+    virtual(out, row, col, (" "):rep(count), nil, "inline")
   end
 
   draw_bar(l.text_col)
@@ -368,8 +394,8 @@ local function table_marks(out, row, line, l, cells, widths, opts)
       -- A cell beyond the header has no column to line up with.
       vim.list_extend(out, cell.drawn)
     elseif l.table.row == "delim" then
-      conceal(cell.s, cell.e)
-      virtual(cell.s, (opts.nerd and RULE_CHAR or RULE_TEXT):rep(width + 2), RULE, "inline")
+      conceal(out, row, cell.s, cell.e)
+      virtual(out, row, cell.s, (opts.nerd and RULE_CHAR or RULE_TEXT):rep(width + 2), RULE, "inline")
     else
       local spare = width - cell.width
       local align = l.table.align[column]
@@ -377,11 +403,11 @@ local function table_marks(out, row, line, l, cells, widths, opts)
       -- One column of margin on each side keeps the text off the bars.
       pad(cell.s, left + 1)
       if cell.from == cell.to then
-        conceal(cell.s, cell.e)
+        conceal(out, row, cell.s, cell.e)
       else
-        conceal(cell.s, cell.from)
+        conceal(out, row, cell.s, cell.from)
         vim.list_extend(out, cell.drawn)
-        conceal(cell.to, cell.e)
+        conceal(out, row, cell.to, cell.e)
       end
       pad(cell.e, spare - left + 1)
     end
@@ -391,41 +417,135 @@ end
 
 --- Extmarks for the rows `first` up to but excluding `last`, as
 --- `{row, col, opts}`. `L` is what `parse.lines` returned for `lines`.
+--- When `cache` is given, `inline.scan` results, table column widths, and
+--- unchanged non-table line marks are reused across calls; callers own
+--- shifting/invalidating `cache.lines` and clearing `cache.widths` on edits.
 ---@param lines string[]
 ---@param L table[]
 ---@param first integer
 ---@param last integer
 ---@param profile table
 ---@param opts {nerd: boolean, width: integer}
+---@param cache? table
 ---@return table[]
-function M.compute(lines, L, first, last, profile, opts)
+function M.compute(lines, L, first, last, profile, opts, cache)
   local out = {}
+  local cached_lines, widths
+  if cache then
+    if cache.profile ~= profile then
+      cache.profile, cache.nerd, cache.lines, cache.widths = profile, opts.nerd, {}, {}
+    else
+      if not cache.lines then
+        cache.lines = {}
+      end
+      -- Embed labels differ in width between nerd and ASCII modes.
+      if not cache.widths or cache.nerd ~= opts.nerd then
+        cache.widths, cache.nerd = {}, opts.nerd
+      end
+    end
+    cached_lines, widths = cache.lines, cache.widths
+  else
+    widths = {}
+  end
+
+  local function line_entry(row, line)
+    if not cached_lines then
+      return nil
+    end
+    local entry = cached_lines[row + 1]
+    if entry and entry.line == line then
+      return entry
+    end
+    entry = { line = line }
+    cached_lines[row + 1] = entry
+    return entry
+  end
+
+  local function scan_line(row, line, entry)
+    if not cached_lines then
+      return inline.scan(line, profile)
+    end
+    entry = entry or line_entry(row, line)
+    if entry.spans then
+      return entry.spans
+    end
+    local spans = inline.scan(line, profile)
+    entry.spans = spans
+    return spans
+  end
+
   -- Measuring a table visits all of its rows, so each is laid out only once.
-  local layouts, widths = {}, {}
+  local layouts = {}
   local function layout(row)
     local l = L[row + 1]
-    layouts[row] = layouts[row] or row_layout(row, lines[row + 1], l, profile, opts)
+    if not layouts[row] then
+      local line = lines[row + 1]
+      layouts[row] = row_layout(row, line, l, scan_line(row, line), opts)
+    end
     return layouts[row], l.table.row == "delim"
   end
+
+  local out_n = 0
+  local function append_marks(src)
+    for i = 1, #src do
+      out_n = out_n + 1
+      out[out_n] = src[i]
+    end
+  end
+
   for row = first, math.min(last, #lines) - 1 do
     local line, l = lines[row + 1], L[row + 1]
-    -- A quote bar stands for the marker, so it also runs through quoted code.
-    quote_marks(out, row, line, l.quote, opts)
-    -- Code, frontmatter and comment blocks must show exactly what is written.
-    if l.ctx == "text" then
-      local limit = l.hidden_from or #line
-      if l.kind == "table" then
-        widths[l.table.first] = widths[l.table.first] or column_widths(l.table, layout)
-        table_marks(out, row, line, l, layout(row), widths[l.table.first], opts)
+    if l.ctx == "text" and l.kind ~= "table" and l.kind ~= "hr" then
+      local entry = line_entry(row, line)
+      -- Checking `entry.l == l` catches classification changes caused by edits on
+      -- other lines (fences, comments, callouts, tables) in one pointer compare.
+      if entry and entry.marks and entry.l == l and entry.row == row and entry.nerd == opts.nerd then
+        append_marks(entry.marks)
       else
-        local first = block_marks(out, row, line, l, limit, opts)
-        local spans = vim.tbl_filter(function(span)
-          return span.s >= first and span.s < limit
-        end, inline.scan(line, profile))
-        draw_spans(out, row, line, spans, opts)
+        local row_out = {}
+        quote_marks(row_out, row, line, l.quote, opts)
+        local limit = l.hidden_from or #line
+        local content_start = block_marks(row_out, row, line, l, limit, opts)
+        local spans = scan_line(row, line, entry)
+        if content_start > 0 or limit < #line then
+          local visible = {}
+          local n = 0
+          for i = 1, #spans do
+            local span = spans[i]
+            if span.s >= content_start and span.s < limit then
+              n = n + 1
+              visible[n] = span
+            end
+          end
+          spans = visible
+        end
+        draw_spans(row_out, row, line, spans, opts)
+        conceal(row_out, row, limit, #line)
+        if entry then
+          entry.marks, entry.l, entry.row, entry.nerd = row_out, l, row, opts.nerd
+        end
+        append_marks(row_out)
       end
-      local _, conceal = drawer(out, row)
-      conceal(limit, #line)
+    else
+      local row_out = out
+      if out_n ~= #out then
+        out_n = #out
+      end
+      -- A quote bar stands for the marker, so it also runs through quoted code.
+      quote_marks(row_out, row, line, l.quote, opts)
+      -- Code, frontmatter and comment blocks must show exactly what is written.
+      if l.ctx == "text" then
+        local limit = l.hidden_from or #line
+        if l.kind == "table" then
+          widths[l.table.first] = widths[l.table.first] or column_widths(l.table, layout)
+          table_marks(row_out, row, line, l, layout(row), widths[l.table.first], opts)
+        else
+          -- `hr` replaces the whole line with a rule, so no inline spans are drawn.
+          block_marks(row_out, row, line, l, limit, opts)
+        end
+        conceal(row_out, row, limit, #line)
+      end
+      out_n = #out
     end
   end
   return out

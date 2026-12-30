@@ -186,16 +186,6 @@ local function sorted_doc_rels(ix)
   return rels
 end
 
-local function note_stem(rel)
-  local name = vim.fs.basename(rel)
-  return name:sub(-3) == ".md" and name:sub(1, -4) or name
-end
-
-local function is_ambiguous(ix, stem)
-  local list = ix.by_name[text.fold(stem)]
-  return list ~= nil and #list > 1
-end
-
 local function sort_by_label(items)
   table.sort(items, function(a, b)
     local af, bf = text.fold(a.label), text.fold(b.label)
@@ -231,22 +221,38 @@ local function make_item(label, new_text, row, start_col, col, opts)
   return item
 end
 
+-- `ix.note_chunks` keeps notes pre-folded and sorted with ambiguity already
+-- resolved by `index.lua`, so keystroke completion avoids sorting and folding.
 local function note_items(ix, ctx, row, col, suffix)
   local prefix = text.fold(ctx.prefix)
+  local start_col = ctx.start_col
+  local file_kind = CompletionItemKind.File
   local items = {}
-  for _, rel in ipairs(sorted_doc_rels(ix)) do
-    local stem = note_stem(rel)
-    if starts_with(text.fold(stem), prefix) or starts_with(text.fold(rel), prefix) then
-      local ambiguous = is_ambiguous(ix, stem)
-      local target = ambiguous and rel or stem
-      local detail = (not ambiguous and rel ~= stem .. ".md") and rel or nil
-      items[#items + 1] = make_item(target, target .. suffix, row, ctx.start_col, col, {
-        kind = CompletionItemKind.File,
-        detail = detail,
-      })
+  local n = 0
+  local chunks = ix.note_chunks
+  for ci = 1, #chunks do
+    local chunk = chunks[ci]
+    for i = 1, #chunk do
+      local entry = chunk[i]
+      if prefix == "" or starts_with(entry.fold_stem, prefix) or starts_with(entry.fold_rel, prefix) then
+        local label = entry.label
+        n = n + 1
+        items[n] = {
+          label = label,
+          kind = file_kind,
+          detail = entry.detail,
+          textEdit = {
+            range = {
+              start = { line = row, character = start_col },
+              ["end"] = { line = row, character = col },
+            },
+            newText = label .. suffix,
+          },
+        }
+      end
     end
   end
-  return sort_by_label(items)
+  return items
 end
 
 local function heading_items(ix, from_rel, ctx, row, col, suffix)

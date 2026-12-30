@@ -442,3 +442,74 @@ T.test("a reload is parsed from scratch", function()
   assert(count > 0, "no full parse after a reload")
   wipe(note)
 end)
+
+T.test("redraw inside a 5000-row table stays under 2 ms", function()
+  local lines = { "| a | b |", "|---|---|" }
+  for i = 3, 5000 do
+    lines[i] = "| **x" .. i .. "** | [[n]] |"
+  end
+  local note = buffer(lines)
+  render.attach(note, obsidian)
+  render.window_marks(0, 0, 40)
+  api.nvim_win_set_cursor(0, { 10, 0 })
+  local s = vim.uv.hrtime()
+  local got = render.window_marks(0, 0, 40)
+  local ms = (vim.uv.hrtime() - s) / 1e6
+  assert(#got > 0)
+  io.write(("  redraw 5000-row table: %.2f ms\n"):format(ms))
+  assert(ms < 2, ("redraw %.1f ms, budget 2"):format(ms))
+  wipe(note)
+end)
+
+T.test("redraw with a 16 KiB or 64 KiB paragraph stays under 2 ms after first draw", function()
+  local inline = require("rustim.notes.inline")
+  local chunk = "word **bold** `code` [[note]] #tag [link](https://example.com) "
+  for _, kb in ipairs({ 16, 64 }) do
+    local para = chunk:rep(math.floor((kb * 1024) / #chunk))
+    local note = buffer({ para, "second line", "third line" })
+    render.attach(note, obsidian)
+    -- Move off the paragraph so the first draw actually scans and renders it.
+    api.nvim_win_set_cursor(0, { 2, 0 })
+    render.window_marks(0, 0, 3)
+    api.nvim_win_set_cursor(0, { 3, 0 })
+    local scans, scan = 0, inline.scan
+    inline.scan = function(...)
+      scans = scans + 1
+      return scan(...)
+    end
+    local ok, ms_or_err = pcall(function()
+      local s = vim.uv.hrtime()
+      local got = render.window_marks(0, 0, 3)
+      local ms = (vim.uv.hrtime() - s) / 1e6
+      assert(#got > 0)
+      return ms
+    end)
+    inline.scan = scan
+    assert(ok, ms_or_err)
+    io.write(("  redraw %d KiB paragraph: %.2f ms (%d rescans)\n"):format(kb, ms_or_err, scans))
+    T.eq(scans, 0, "unchanged lines must not be rescanned")
+    assert(ms_or_err < 2, ("redraw %d KiB %.1f ms, budget 2"):format(kb, ms_or_err))
+
+    -- Editing another line must keep the long paragraph's scan cached.
+    api.nvim_buf_set_lines(note, 1, 2, false, { "edited **second**" })
+    scans = 0
+    inline.scan = function(line, ...)
+      if #line > 1000 then
+        scans = scans + 1
+      end
+      return scan(line, ...)
+    end
+    local ok2, err2 = pcall(function()
+      render.window_marks(0, 0, 3)
+    end)
+    inline.scan = scan
+    assert(ok2, err2)
+    T.eq(scans, 0, "editing another line must not rescan the long paragraph")
+    check(note, "after editing other line")
+
+    -- Editing the paragraph itself updates its marks to match a fresh parse.
+    api.nvim_buf_set_lines(note, 0, 1, false, { "changed *emph*" })
+    check(note, "after editing paragraph")
+    wipe(note)
+  end
+end)
