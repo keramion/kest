@@ -297,11 +297,10 @@ local function open_note(root, rel, line, col)
     notify("cannot open " .. tostring(rel))
     return false
   end
-  -- bufadd avoids ex command-line expansion of %, #, and backticks in note paths.
-  local buf = vim.fn.bufadd(path)
-  vim.bo[buf].buflisted = true
-  vim.fn.bufload(buf)
-  vim.api.nvim_set_current_buf(buf)
+  if not vault.show(path) then
+    return false
+  end
+  local buf = vim.api.nvim_get_current_buf()
   if line ~= nil then
     local count = vim.api.nvim_buf_line_count(buf)
     local row = math.max(1, math.min(line + 1, count))

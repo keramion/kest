@@ -79,18 +79,31 @@ local function read_and_expand(tpath, title, when, trailing_nl)
   return expanded, nil
 end
 
+-- Looked at before realpath resolution, which would follow the link and hide it.
+local function through_link(dir, rel)
+  local path = dir
+  for part in rel:gmatch("[^/]+") do
+    path = path .. "/" .. part
+    local st = uv.fs_lstat(path)
+    if st and st.type == "link" then
+      return true
+    end
+  end
+  return false
+end
+
 local function resolve_template_file(root, real_root, rel, require_regular)
   if type(rel) ~= "string" or rel == "" or vault.has_dot_component(rel) then
     return nil, "template path is not allowed"
   end
   local candidates = rel:sub(-3) == ".md" and { rel } or { rel .. ".md", rel }
   for _, cand in ipairs(candidates) do
-    local p = vault.inside(root, cand)
+    local p = not (require_regular and through_link(real_root, cand)) and vault.inside(root, cand)
     if p then
       local r = rel_under(real_root, p)
       -- Recheck after symlink resolution so a link cannot read into .obsidian or non-md files.
       if r and not vault.has_dot_component(r) and r:sub(-3) == ".md" then
-        local st = require_regular and uv.fs_lstat(p) or uv.fs_stat(p)
+        local st = uv.fs_stat(p)
         if st and st.type == "file" then
           return p, nil
         end
@@ -98,14 +111,6 @@ local function resolve_template_file(root, real_root, rel, require_regular)
     end
   end
   return nil, "template not found: " .. rel
-end
-
-local function open_buffer(path)
-  -- bufadd avoids ex command-line expansion of %, #, and backticks in note paths.
-  local buf = vim.fn.bufadd(path)
-  vim.bo[buf].buflisted = true
-  vim.fn.bufload(buf)
-  vim.api.nvim_set_current_buf(buf)
 end
 
 --- Open (or create if missing) the daily note for today plus `offset` days.
@@ -161,7 +166,7 @@ function M.open(ctx, offset)
       notify(err, vim.log.levels.ERROR)
       return nil, err
     end
-    open_buffer(path)
+    vault.show(path)
     return path, nil
   end
 
@@ -190,7 +195,7 @@ function M.open(ctx, offset)
     end
   end
 
-  open_buffer(path)
+  vault.show(path)
   return path, nil
 end
 

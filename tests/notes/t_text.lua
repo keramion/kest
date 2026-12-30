@@ -123,3 +123,27 @@ T.test("a NUL byte in a heading does not raise", function()
   local ok, err = pcall(ix.set, ix, "a.md", { "# a\0b" })
   assert(ok, err)
 end)
+
+T.test("strip_cr drops one trailing CR per line and keeps the input", function()
+  local lines = { "a\r", "b\r\r", "c", "\r", "" }
+  T.eq(text.strip_cr(lines), { "a", "b\r", "c", "", "" })
+  T.eq(lines[1], "a\r")
+end)
+
+T.test("read refuses a path that was swapped for a symlink after the check", function()
+  local uv = vim.uv
+  local root = T.vault({ ["n.md"] = "safe\n", ["outside"] = "outside\n" })
+  local note, lstat = root .. "/n.md", uv.fs_lstat
+  uv.fs_lstat = function(p)
+    local st = lstat(p)
+    if p == note then
+      assert(os.remove(note))
+      assert(uv.fs_symlink(root .. "/outside", note))
+    end
+    return st
+  end
+  local ok, lines = pcall(text.read, note)
+  uv.fs_lstat = lstat
+  assert(ok, lines)
+  T.eq(lines, nil)
+end)

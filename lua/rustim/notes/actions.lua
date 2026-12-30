@@ -16,10 +16,15 @@ local function sanitize_url(url)
     return nil, "URL contains control characters or spaces"
   end
 
-  -- Bidirectional controls (U+200E, U+200F, U+202A..U+202E, U+2066..U+2069)
-  -- reorder the text on screen, so the prompt would show another address.
-  if url:find("\226\128[\142\143\170-\174]") or url:find("\226\129[\166-\169]") then
-    return nil, "URL contains bidirectional control characters"
+  -- Bidirectional controls (U+061C, U+200E, U+200F, U+202A..U+202E, U+2066..U+2069),
+  -- line/paragraph separators (U+2028, U+2029), and BOM/ZWNBSP (U+FEFF) reorder or
+  -- split text on screen, so the prompt would misrepresent the target address.
+  if url:find("\216\156", 1, true)
+    or url:find("\226\128[\142\143\168\169\170-\174]")
+    or url:find("\226\129[\166-\169]")
+    or url:find("\239\187\191", 1, true)
+  then
+    return nil, "URL contains bidirectional or formatting control characters"
   end
 
   local scheme = url:match("^(%a[%w+.%-]*):")
@@ -107,11 +112,7 @@ function M.toggle_task(buf, row, profile)
     return
   end
 
-  -- Strip one trailing CR before parsing so mixed-ending CRLF lines match file parsing.
-  local src = {}
-  for i, l in ipairs(raw) do
-    src[i] = l:byte(-1) == 13 and l:sub(1, -2) or l
-  end
+  local src = require("rustim.notes.text").strip_cr(raw)
   local line = src[row + 1]
 
   -- Parse the whole buffer so frontmatter, fences, and multi-line comments match the note.

@@ -1,5 +1,5 @@
 -- Flavor profiles, root detection, and GitHub-style heading anchors for rustim notes.
-local platform = require("config.platform")
+local roots = require("rustim.notes.roots")
 local text = require("rustim.notes.text")
 
 local uv = vim.uv
@@ -86,31 +86,18 @@ function M.slug(s)
   return table.concat(out)
 end
 
-local function canon_literal(p)
-  if p == nil or p == "" then return nil end
-  -- platform.canon delegates to vim.fs.normalize, which expands leading ~ even with expand_env = false.
-  if p:sub(1, 1) ~= "~" then
-    p = vim.fs.normalize(p, { win = platform.is_win, expand_env = false })
-  elseif platform.is_win then
-    p = p:gsub("\\", "/")
-  end
-  if platform.is_win then p = p:lower() end
-  if #p > 1 and not p:match("^%a:/$") then p = p:gsub("/+$", "") end
-  return p
-end
-
 local function start_dir(path)
   if type(path) ~= "string" or path == "" then return nil end
-  local cur = canon_literal(path)
+  local cur = roots.canon(path)
   -- Walk up to the first existing ancestor so symlinks resolve even for unsaved files in new subfolders.
   while cur and cur ~= "" do
     local real = uv.fs_realpath(cur)
     if real then
       local st = uv.fs_stat(real)
       if st and st.type == "directory" then
-        return canon_literal(real)
+        return roots.canon(real)
       end
-      return canon_literal(vim.fs.dirname(real))
+      return roots.canon(vim.fs.dirname(real))
     end
     local parent = vim.fs.dirname(cur)
     if not parent or parent == cur then break end
@@ -139,11 +126,9 @@ end
 ---@param path string|nil
 ---@return string, string|nil
 function M.detect(path)
-  -- Required here because vault requires this module while loading.
-  local vault = require("rustim.notes.vault")
   local cur = start_dir(path)
   local repo_root
-  while cur and not vault.excluded_root(cur) do
+  while cur and not roots.excluded(cur) do
     -- Obsidian treats everything below `.obsidian` as one vault, so a nearer
     -- repository must not split it and hide the vault's links from a rename.
     if has_marker(cur, { name = ".obsidian", type = "directory" }) then
@@ -152,7 +137,7 @@ function M.detect(path)
     if not repo_root and has_gfm_marker(cur) then
       repo_root = cur
     end
-    local parent = canon_literal(vim.fs.dirname(cur))
+    local parent = roots.canon(vim.fs.dirname(cur))
     if not parent or parent == cur then break end
     cur = parent
   end

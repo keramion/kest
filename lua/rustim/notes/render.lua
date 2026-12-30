@@ -195,6 +195,31 @@ local function shift_lines(entries, old_count, first, old_last, new_count)
   end
 end
 
+-- Shifts cached table column widths past an edit replacing `[first, old_last)` with
+-- `new_count` lines, keeping only tables untouched and unmerged in `new_L`.
+local function shift_widths(widths, first, old_last, new_count, new_L)
+  local delta = new_count - (old_last - first)
+  local kept = {}
+  for tbl_first, w in pairs(widths) do
+    local len = w._len
+    if len then
+      local target_first
+      if tbl_first >= old_last then
+        target_first = tbl_first + delta
+      elseif tbl_first + len <= first then
+        target_first = tbl_first
+      end
+      if target_first then
+        local check = new_L[target_first + 1]
+        if check and check.table and check.table.first == target_first and (check.table.last - check.table.first) == len then
+          kept[target_first] = w
+        end
+      end
+    end
+  end
+  return kept
+end
+
 -- The parse of `buf` as it is now. The recorded edits are only trusted if they
 -- account for the current tick and length; a buffer can also change without
 -- reporting it, such as under 'inccommand'.
@@ -212,8 +237,8 @@ local function parsed(buf, state)
       if old_count - change.old_last + change.new_last == api.nvim_buf_line_count(buf) then
         local new = api.nvim_buf_get_lines(buf, change.first, change.new_last, false)
         parse.update(cache.doc, change.first, change.old_last, new)
-        -- Buffer edits invalidate table widths globally, but unchanged lines keep their cache.
-        cache.marks.widths = {}
+        -- Drop column widths only for tables touched or merged by the edit.
+        cache.marks.widths = shift_widths(cache.marks.widths, change.first, change.old_last, #new, cache.doc.L)
         shift_lines(cache.marks.lines, old_count, change.first, change.old_last, #new)
         cache.tick, cache.change = tick, nil
         return cache.doc, cache.marks

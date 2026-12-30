@@ -513,3 +513,25 @@ T.test("redraw with a 16 KiB or 64 KiB paragraph stays under 2 ms after first dr
     wipe(note)
   end
 end)
+
+T.test("editing outside a table keeps its cached column widths", function()
+  local lines = { "| a | b |", "|---|---|" }
+  for i = 3, 500 do
+    lines[i] = "| **x" .. i .. "** | [[n]] |"
+  end
+  lines[#lines + 1] = ""
+  lines[#lines + 1] = "outside paragraph"
+  local note = buffer(lines)
+  render.attach(note, flavor.get("obsidian"))
+  render.window_marks(0, 0, 20)
+  -- Edit after the table.
+  api.nvim_buf_set_lines(note, #lines - 1, #lines, false, { "edited outside" })
+  check(note, "after edit below table")
+  -- Insert a line above the table so its start row shifts.
+  api.nvim_buf_set_lines(note, 0, 0, false, { "header above" })
+  check(note, "after insert above table")
+  -- Append a wider row directly to the table; cache must drop and recompute.
+  api.nvim_buf_set_lines(note, 501, 501, false, { "| very_wide_cell_added_here | z |" })
+  check(note, "after row appended to table")
+  wipe(note)
+end)

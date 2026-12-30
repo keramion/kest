@@ -79,6 +79,8 @@ function M.check()
     h.info("Turned off (vim.g.rustim_notes = false)")
   elseif notes.vault then
     h.ok("Vault: " .. notes.vault)
+  elseif notes.invalid then
+    h.warn("Vault setting ignored (" .. notes.reason .. "): " .. notes.invalid:gsub("%c", "?"))
   else
     h.info("No vault configured: each note's own folder tree is used")
   end

@@ -232,13 +232,14 @@ T.test("a URL with a scheme is not split", function()
   T.eq(scan("http://x.y/#f"), { bare(0, 13, "http://x.y/#f") })
 end)
 
-T.test("only http and https are bare URLs", function()
-  for _, line in ipairs({ "ftp://x.y", "mailto:a@b.c", "xhttp://x.y", "http://", "http://.", "`http://x.y`" }) do
+T.test("only http, https, and mailto are bare URLs", function()
+  for _, line in ipairs({ "ftp://x.y", "mailto:", "mailto:nope", "xhttp://x.y", "http://", "http://.", "`http://x.y`" }) do
     local urls = vim.tbl_filter(function(span)
       return span.kind == "url"
     end, scan(line))
     T.eq(urls, {}, line)
   end
+  T.eq(scan("mailto:a@b.c"), { bare(0, 12, "mailto:a@b.c") })
 end)
 
 T.test("a URL ends before a code span and is not repeated inside a link", function()
@@ -609,6 +610,8 @@ T.test("hostile 64 KiB lines of each opener stay under 50 ms", function()
     { "link-outer-brackets", fit(string.rep("[", 30000) .. string.rep("[a](b)", 5922)), flavor.profiles.obsidian },
     { "image-unclosed", fit(string.rep("![a](", 13107)), flavor.profiles.obsidian },
     { "url-http", fit(string.rep("http://", 9362)), flavor.profiles.obsidian },
+    { "url-http-run", fit(string.rep("http", 16000) .. " ://"), flavor.profiles.obsidian },
+    { "url-mailto-run", fit(string.rep("mailto", 10900) .. ":"), flavor.profiles.obsidian },
     { "url-dots", fit("http://" .. string.rep(".", 65500)), flavor.profiles.obsidian },
     { "tag-many", fit(string.rep("#a ", 21845)), flavor.profiles.obsidian },
     { "tag-after-code", fit(string.rep("`a` ", 8192) .. string.rep("#t ", 10922)), flavor.profiles.obsidian },

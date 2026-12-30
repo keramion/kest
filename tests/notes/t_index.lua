@@ -576,3 +576,69 @@ T.test("rename updates a wikilink on a line longer than 4096 bytes (A1)", functi
   T.eq(content:find("[[b]]", 1, true), nil)
   T.eq(content:find("[[c]]", 1, true) ~= nil, true)
 end)
+
+T.test("build drops files that are gone", function()
+  local ix, root = built({ ["a.md"] = "a\n", ["b.md"] = "b\n" })
+  assert(uv.fs_unlink(root .. "/b.md"))
+  build(ix)
+  T.eq(note_names(ix), { "a.md" })
+end)
+
+T.test("a refresh during a build still reads every file", function()
+  local ix = built({ ["a.md"] = "[[b]]\n", ["b.md"] = "b\n" })
+  ix.flavor = "gfm"
+  build(ix)
+  ix.flavor = "obsidian"
+  local calls = 0
+  local function count() calls = calls + 1 end
+  ix:build(count)
+  ix:refresh(count)
+  T.eq(vim.wait(20000, function() return calls == 2 end), true, "both callbacks fired")
+  T.eq(#ix.docs["a.md"].links, 1)
+end)
+
+T.test("a partial listing is remembered until the next complete one", function()
+  local ix = built({ ["a.md"] = "a\n" })
+  T.eq(ix.partial_listing, false)
+  with_list({ "a.md" }, {}, true, function() refresh(ix) end)
+  T.eq(ix.partial_listing, true)
+  refresh(ix)
+  T.eq(ix.partial_listing, false)
+end)
+
+T.test("symlinks leading out of the vault are counted as unindexed", function()
+  local outside = T.vault({ ["y.md"] = "[[a]]\n" })
+  local root = T.vault({ ["a.md"] = "a\n", ["sub/b.md"] = "b\n" })
+  assert(uv.fs_symlink(outside, root .. "/shared"))
+  assert(uv.fs_symlink(outside .. "/y.md", root .. "/sub/y.md"))
+  -- Neither a link to a note of the vault nor one to nowhere hides anything.
+  assert(uv.fs_symlink("../a.md", root .. "/sub/alias.md"))
+  assert(uv.fs_symlink(outside .. "/gone.md", root .. "/sub/gone.md"))
+  local ix = index.new(root, "obsidian")
+  build(ix)
+  T.eq(ix.unindexed, 2)
+  T.eq(ix.skipped, 0)
+  refresh(ix)
+  T.eq(ix.unindexed, 2)
+  assert(uv.fs_unlink(root .. "/shared"))
+  refresh(ix)
+  T.eq(ix.unindexed, 1)
+end)
+
+T.test("a file that cannot be read is counted as unindexed once", function()
+  local ix, root = built({ ["a.md"] = "a\n" })
+  local text = require("rustim.notes.text")
+  local read = text.read
+  text.read = function() return nil, "denied" end
+  local ok, err = pcall(function()
+    ix:reload("a.md")
+    ix:reload("a.md")
+    T.eq(ix.unindexed, 1)
+  end)
+  text.read = read
+  assert(ok, err)
+  refresh(ix)
+  T.eq(ix.unindexed, 0)
+  T.eq(note_names(ix), { "a.md" })
+  assert(uv.fs_unlink(root .. "/a.md"))
+end)

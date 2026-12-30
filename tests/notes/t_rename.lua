@@ -1795,3 +1795,33 @@ T.test("ui lets a long preview be scrolled before it asks", function()
   vim.cmd("enew!")
   vim.api.nvim_buf_delete(buf, { force = true })
 end)
+
+T.test("heading rename handles escaped hash in markdown link destination", function()
+  local ix, root = build({ ["a.md"] = "# Old\n", ["b.md"] = "[x](a.md\\#old)\n" }, "gfm")
+  local plan, err = rename.plan(ix, { kind = "heading", rel = "a.md", line = 0, new = "New" })
+  assert(plan, tostring(err))
+  local res = rename.apply(ix, plan)
+  T.eq(#res.failed, 0)
+  assert(slurp(root .. "/b.md"):find("#new", 1, true), slurp(root .. "/b.md"))
+end)
+
+T.test("describe warns on partial listing and unindexed entries", function()
+  local plan = { move = { from = "a.md", to = "b.md" }, edits = {}, skipped = 0, partial_listing = true, unindexed = 2 }
+  local text_out = table.concat(rename.describe(plan), "\n")
+  assert(text_out:find("incomplete", 1, true), text_out)
+  assert(text_out:find("2 files or folders", 1, true), text_out)
+end)
+
+T.test("case-only rename works on case-insensitive filesystems", function()
+  local ix, root = build({ ["note.md"] = "hello\n" })
+  local uv = vim.uv
+  if not uv.fs_lstat(root .. "/NOTE.md") then
+    return
+  end
+  local plan, err = rename.plan(ix, { kind = "note", from = "note.md", to = "Note.md" })
+  assert(plan, tostring(err))
+  local res = rename.apply(ix, plan)
+  T.eq(#res.failed, 0)
+  local entries = vim.fn.readdir(root)
+  assert(vim.tbl_contains(entries, "Note.md"), vim.inspect(entries))
+end)

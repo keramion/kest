@@ -230,23 +230,6 @@ local function scan_md_dest(line, start_1based)
   return false, i, j
 end
 
-local function target_end_in_raw_dest(raw_dest)
-  local j = 1
-  while j <= #raw_dest do
-    if raw_dest:find("^\\%p", j) then
-      if raw_dest:sub(j + 1, j + 1) == "#" then
-        return j
-      end
-      j = j + 2
-    elseif raw_dest:sub(j, j) == "#" then
-      return j
-    else
-      j = j + 1
-    end
-  end
-  return #raw_dest + 1
-end
-
 local function md_edit(line, span, effective_from_rel, to_rel)
   if line:sub(span.inner_e + 1, span.inner_e + 2) ~= "](" then
     return nil
@@ -256,8 +239,9 @@ local function md_edit(line, span, effective_from_rel, to_rel)
     return nil
   end
   local raw_dest = line:sub(inner_start, inner_end - 1)
-  local raw_target = raw_dest:sub(1, target_end_in_raw_dest(raw_dest) - 1)
-  local unescaped = raw_target:gsub("\\(%p)", "%1")
+  local target_end = inline.raw_dest_split(raw_dest)
+  local raw_target = raw_dest:sub(1, target_end - 1)
+  local unescaped = inline.unescape_dest(raw_target)
   if unescaped ~= span.target then
     return nil
   end
@@ -295,17 +279,17 @@ local function md_anchor_edit(line, span, new_anchor)
     return nil
   end
   local raw_dest = line:sub(inner_start, inner_end - 1)
-  local hash_pos = target_end_in_raw_dest(raw_dest)
-  if hash_pos > #raw_dest then
+  local _, anchor_start = inline.raw_dest_split(raw_dest)
+  if not anchor_start then
     return nil
   end
-  local raw_anchor = raw_dest:sub(hash_pos + 1)
-  local unescaped = raw_anchor:gsub("\\(%p)", "%1")
+  local raw_anchor = raw_dest:sub(anchor_start)
+  local unescaped = inline.unescape_dest(raw_anchor)
   if unescaped ~= span.anchor then
     return nil
   end
   local was_pct = raw_anchor:find("%%%x%x") ~= nil
-  local col = inner_start + hash_pos - 1
+  local col = inner_start + anchor_start - 2
   return {
     line = span.line,
     col = col,
@@ -564,9 +548,25 @@ local function affected_notes(ix, post_ix, move)
   return rels
 end
 
+local function is_case_only_same_file(from_rel, to_rel, from_st, to_st)
+  return from_st ~= nil
+    and to_st ~= nil
+    and from_st.dev == to_st.dev
+    and from_st.ino == to_st.ino
+    and (from_st.nlink or 1) == 1
+    and from_rel ~= to_rel
+    and text.fold(from_rel) == text.fold(to_rel)
+end
+
 -- Sets aside the edits of notes that may not be written, so that they are shown
 -- but cannot fail `apply`, and records the text the others were computed from.
 local function finish_plan(ix, plan, sources)
+  if ix.partial_listing == true then
+    plan.partial_listing = true
+  end
+  if type(ix.unindexed) == "number" and ix.unindexed > 0 then
+    plan.unindexed = ix.unindexed
+  end
   for rel, file_edits in pairs(plan.edits) do
     if vault.writable(ix.root, rel) then
       plan.sources = plan.sources or {}
@@ -611,8 +611,15 @@ local function plan_note(ix, req)
   if clean_to == clean_from then
     return nil, "source and target are the same"
   end
-  if ix.docs[clean_to] or ix.other[clean_to] or uv.fs_lstat(to_path) then
-    return nil, "target already exists: " .. clean_to
+  local from_path = vault.writable(ix.root, clean_from)
+  local from_st = from_path and uv.fs_lstat(from_path) or nil
+  local to_st = uv.fs_lstat(to_path)
+  local same_inode = is_case_only_same_file(clean_from, clean_to, from_st, to_st)
+  if not same_inode then
+    local stale_partial = ix.partial_listing and not to_st
+    if to_st or (not stale_partial and (ix.docs[clean_to] or ix.other[clean_to])) then
+      return nil, "target already exists: " .. clean_to
+    end
   end
 
   local profile = flavor.get(ix.flavor)
@@ -956,7 +963,7 @@ local function apply_file_edits(raw, raw_edits)
   return table.concat(chunks), nil
 end
 
-local function move_file(real_root, from_path, to_path)
+local function move_file(real_root, from_path, to_path, same_inode)
   local created_dirs, derr = vault.ensure_dirs(real_root, vim.fs.dirname(to_path))
   if not created_dirs then
     return false, derr
@@ -965,6 +972,16 @@ local function move_file(real_root, from_path, to_path)
     for i = #created_dirs, 1, -1 do
       uv.fs_rmdir(created_dirs[i])
     end
+  end
+
+  if same_inode then
+    -- Case-only rename on a case-insensitive filesystem: hard-linking fails with EEXIST.
+    local renamed, rerr = uv.fs_rename(from_path, to_path)
+    if not renamed then
+      cleanup_dirs()
+      return false, rerr or "failed to rename file"
+    end
+    return true, nil
   end
 
   local linked, lerr, lname = uv.fs_link(from_path, to_path)
@@ -1055,8 +1072,9 @@ local function write_atomic(path, content, mode, original)
     uv.fs_unlink(tmp_path)
     return false, clerr or "failed to close temp file"
   end
-  -- Re-check right before rename, so that neither a symlink swapped in nor text
-  -- written by another program since the preflight read is ever replaced.
+  -- Re-check right before rename to narrow the window against a symlink swap or
+  -- external write since the preflight read (without cross-process locks, a tiny
+  -- race window remains).
   local current, read_err = text.read_raw(path, index.MAX_BYTES)
   if current ~= original then
     uv.fs_unlink(tmp_path)
@@ -1116,6 +1134,17 @@ function M.describe(plan)
       plan.skipped == 1 and "" or "s"
     )
   end
+  if plan.partial_listing then
+    out[#out + 1] = "warning: vault listing was incomplete (some notes may not be updated)"
+  end
+  if type(plan.unindexed) == "number" and plan.unindexed > 0 then
+    out[#out + 1] = string.format(
+      "warning: %d file%s or folder%s could not be read or were symlinks (not updated)",
+      plan.unindexed,
+      plan.unindexed == 1 and "" or "s",
+      plan.unindexed == 1 and "" or "s"
+    )
+  end
   return out
 end
 
@@ -1161,6 +1190,7 @@ function M.apply(ix, plan)
 
   -- (1) Preflight: refuse everything if any check fails.
   local move_from, move_to, from_path, to_path
+  local same_inode = false
   if plan.move ~= nil then
     if type(plan.move) ~= "table" or type(plan.move.from) ~= "string" or type(plan.move.to) ~= "string" then
       fail("", "invalid move entry")
@@ -1182,23 +1212,27 @@ function M.apply(ix, plan)
     end
 
     local tp, terr = vault.writable(real_root, move_to)
+    local from_st = from_path and uv.fs_lstat(from_path) or nil
+    local to_st = tp and uv.fs_lstat(tp) or nil
+    same_inode = is_case_only_same_file(move_from, move_to, from_st, to_st)
     if not tp then
       fail(move_to, terr or "destination path is not writable")
-    elseif from_path and tp == from_path then
+    elseif move_from == move_to or (from_path and tp == from_path and not same_inode) then
       fail(move_to, "source and target are the same")
     else
       local ok, serr = check_no_symlink(real_root, move_to, false)
       if not ok then
         fail(move_to, serr)
-      elseif uv.fs_lstat(tp) then
+      elseif to_st and not same_inode then
         fail(move_to, "destination already exists")
-      elseif has_modified_buffer(tp) then
+      elseif not same_inode and has_modified_buffer(tp) then
         fail(move_to, "destination buffer has unsaved changes")
       -- Refuse any loaded buffer at the destination so nvim_buf_set_name cannot fail with E95 after the move.
-      elseif loaded_buffers_for(tp)[1] then
+      elseif not same_inode and loaded_buffers_for(tp)[1] then
         fail(move_to, "destination buffer is already open")
       else
-        to_path = tp
+        -- On case-insensitive filesystems, vault.writable returns the existing on-disk casing.
+        to_path = same_inode and (real_root .. "/" .. move_to) or tp
       end
     end
   end
@@ -1217,7 +1251,7 @@ function M.apply(ix, plan)
     local path, werr = vault.writable(real_root, rel)
     if not path then
       fail(rel, werr or "path is not writable")
-    elseif to_path and path == to_path then
+    elseif to_path and not same_inode and path == to_path then
       fail(rel, "destination already exists")
     else
       local sok, serr = check_no_symlink(real_root, rel, true)
@@ -1259,7 +1293,7 @@ function M.apply(ix, plan)
   -- (2) Move source file before editing; abort all edits if the move fails.
   local moved = false
   if move_from then
-    local mok, merr = move_file(real_root, from_path, to_path)
+    local mok, merr = move_file(real_root, from_path, to_path, same_inode)
     if not mok then
       fail(move_from, merr or "move failed")
       return { done = done, failed = failed }
@@ -1343,19 +1377,7 @@ local function link_under_cursor(line, block_line, col, profile)
   if not block_line or block_line.ctx ~= "text" then
     return nil
   end
-  local best
-  for _, span in ipairs(inline.scan(line, profile)) do
-    if block_line.hidden_from and span.s >= block_line.hidden_from then
-      break
-    end
-    -- Prefer the narrowest span so nested image links inside markdown links resolve independently.
-    if LINK_KINDS[span.kind] and col >= span.s and col < span.e then
-      if not best or (span.e - span.s) < (best.e - best.s) then
-        best = span
-      end
-    end
-  end
-  return best
+  return inline.link_at(line, block_line, col, profile, LINK_KINDS)
 end
 
 local function heading_text_at(doc, row)
@@ -1377,12 +1399,7 @@ local function cursor_target(ix, rel, buf, profile)
   local row = cursor[1] - 1
   local col = cursor[2]
 
-  -- Strip one trailing CR per line so CRLF buffers parse identically to files read via text.lines.
-  local raw = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
-  local src = {}
-  for i, line in ipairs(raw) do
-    src[i] = line:byte(-1) == 13 and line:sub(1, -2) or line
-  end
+  local src = text.strip_cr(vim.api.nvim_buf_get_lines(buf, 0, -1, false))
 
   local block_line = parse.lines(src, profile)[row + 1]
   local line = src[row + 1]

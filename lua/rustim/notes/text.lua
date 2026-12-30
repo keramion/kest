@@ -43,6 +43,19 @@ function M.lines(data)
   return out
 end
 
+--- Drop one trailing CR per line, as `lines` does for file content. Buffer lines
+--- keep it when a CRLF file is edited with `fileformat=unix`.
+---@param lines string[]
+---@return string[]
+function M.strip_cr(lines)
+  local out = {}
+  for i = 1, #lines do
+    local line = lines[i]
+    out[i] = line:byte(-1) == 13 and line:sub(1, -2) or line
+  end
+  return out
+end
+
 --- Read a regular file up to max_bytes (default 2 MiB) and return its bytes and
 --- mode. A symlink is refused, so callers that allow one must resolve it first.
 ---@param path string
@@ -73,7 +86,9 @@ function M.read_raw(path, max_bytes)
     uv.fs_close(fd)
     return nil, fstat_err
   end
-  if fst.type ~= "file" then
+  -- A symlink swapped in after the lstat leads to another file. This also holds
+  -- where the open itself cannot refuse links.
+  if fst.type ~= "file" or fst.dev ~= st.dev or fst.ino ~= st.ino then
     uv.fs_close(fd)
     return nil, "not a regular file: " .. path
   end

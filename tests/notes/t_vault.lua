@@ -427,13 +427,16 @@ T.test("configured handles disabled, empty, non-table, table, and invalid vault 
     T.eq(vault.configured(), { enabled = true, vault = root })
   end)
   with_cfg({ vault = file }, nil, function()
-    T.eq(vault.configured(), { enabled = true, vault = nil })
+    T.eq(vault.configured(), { enabled = true, invalid = file, reason = "not an existing folder" })
   end)
   with_cfg({ vault = missing }, nil, function()
-    T.eq(vault.configured(), { enabled = true, vault = nil })
+    T.eq(vault.configured(), { enabled = true, invalid = missing, reason = "not an existing folder" })
   end)
   with_cfg({ vault = 123 }, nil, function()
-    T.eq(vault.configured(), { enabled = true, vault = nil })
+    T.eq(vault.configured(), { enabled = true, invalid = "123", reason = "not a path" })
+  end)
+  with_cfg({ vault = "/" }, nil, function()
+    T.eq(vault.configured(), { enabled = true, invalid = "/", reason = "this folder is never used as a vault" })
   end)
 end)
 
@@ -449,7 +452,8 @@ T.test("configured lets RUSTIM_NOTES_VAULT win and expands env and tilde", funct
   end)
   -- An invalid env override must still win instead of falling back to the table.
   with_cfg({ vault = table_vault }, env_vault .. "/missing", function()
-    T.eq(vault.configured(), { enabled = true, vault = nil })
+    T.eq(vault.configured(),
+      { enabled = true, invalid = env_vault .. "/missing", reason = "not an existing folder" })
   end)
   with_cfg({ vault = table_vault }, "", function()
     T.eq(vault.configured(), { enabled = true, vault = table_vault })
@@ -831,11 +835,12 @@ T.test("configured treats a vault that must never be indexed as not configured",
 
   with_home(home, function()
     for _, target in ipairs({ home, base, "/", base .. "/links/home", base .. "/links/fsroot" }) do
+      local refused = { enabled = true, invalid = target, reason = "this folder is never used as a vault" }
       with_cfg({ vault = target }, nil, function()
-        T.eq(vault.configured(), { enabled = true, vault = nil }, target)
+        T.eq(vault.configured(), refused, target)
       end)
       with_cfg(nil, target, function()
-        T.eq(vault.configured(), { enabled = true, vault = nil }, "env " .. target)
+        T.eq(vault.configured(), refused, "env " .. target)
       end)
     end
   end)
@@ -864,4 +869,58 @@ end)
 T.test("root_for keeps a repository nested in a vault under the vault root", function()
   local root = T.vault({ [".obsidian/app.json"] = "{}", ["project/.git/HEAD"] = "x", ["project/b.md"] = "b" })
   T.eq(vault.root_for(root .. "/project/b.md"), { root = root, flavor = "obsidian" })
+end)
+
+T.test("list reports a listing cut short by a signal as partial", function()
+  local root = T.vault({ ["a.md"] = "a" })
+  local system, executable = vim.system, vim.fn.executable
+  vim.fn.executable = function() return 1 end
+  vim.system = function(_, _, on_exit)
+    vim.schedule(function() on_exit({ code = 0, signal = 9, stdout = "a.md\0" }) end)
+  end
+  local done, partial = false, nil
+  local ok, err = pcall(function()
+    vault.list(root, function(_, _, p)
+      done, partial = true, p
+    end)
+    vim.wait(5000, function() return done end)
+  end)
+  vim.system, vim.fn.executable = system, executable
+  assert(ok, err)
+  T.eq(partial, true)
+end)
+
+T.test("show asks about a swap file and leaves the file closed on quit", function()
+  local root = T.vault({ ["n.md"] = "disk\n", ["swp/keep"] = "" })
+  local path, dir = root .. "/n.md", root .. "/swp"
+  local other = vim.system({
+    vim.v.progpath, "--headless", "--clean", "-u", "NONE", "-i", "NONE",
+    "--cmd", "set directory=" .. dir, "-c", "edit " .. path, "-c", "sleep 20",
+  })
+  local directory, updatecount = vim.o.directory, vim.o.updatecount
+  local before = vim.api.nvim_get_current_buf()
+  local asked, choice, opened = 0, "q", nil
+  local au
+  local ok, err = pcall(function()
+    assert(vim.wait(10000, function() return #vim.fn.readdir(dir) > 1 end, 20), "no swap file")
+    vim.o.updatecount, vim.o.directory = 200, dir
+    au = vim.api.nvim_create_autocmd("SwapExists", { callback = function()
+      asked = asked + 1
+      vim.v.swapchoice = choice
+    end })
+    opened = vault.show(path)
+    T.eq({ asked, opened }, { 1, false })
+    T.eq(vim.api.nvim_get_current_buf(), before)
+    choice = "o"
+    T.eq(vault.show(path), true)
+    T.eq(vim.api.nvim_buf_get_lines(0, 0, -1, false), { "disk" })
+  end)
+  if au then vim.api.nvim_del_autocmd(au) end
+  if vim.api.nvim_get_current_buf() ~= before then
+    vim.api.nvim_buf_delete(0, { force = true })
+  end
+  vim.o.directory, vim.o.updatecount = directory, updatecount
+  other:kill("sigkill")
+  other:wait()
+  assert(ok, err)
 end)

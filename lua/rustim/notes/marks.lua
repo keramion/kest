@@ -372,6 +372,7 @@ local function column_widths(tbl, layout)
       end
     end
   end
+  widths._len = tbl.last - tbl.first
   return widths
 end
 
