@@ -517,12 +517,24 @@ local function server(ix)
   end
 end
 
+--- Detach `rustim_notes` clients from `buf`, keeping the one for `keep_root` if given.
+---@param buf integer
+---@param keep_root string|nil
+function M.detach(buf, keep_root)
+  for _, client in ipairs(vim.lsp.get_clients({ bufnr = buf, name = NAME })) do
+    if keep_root == nil or client.root_dir ~= keep_root then
+      vim.lsp.buf_detach_client(buf, client.id)
+    end
+  end
+end
+
 --- Attach the notes server to `buf`, starting it for `root` if needed.
 ---@param buf integer
 ---@param ix table|nil without an index nothing resolves
 ---@param root string|nil
 ---@return integer|nil client_id
 function M.start(buf, ix, root)
+  M.detach(buf, root)
   return vim.lsp.start({ name = NAME, cmd = server(ix), root_dir = root }, { bufnr = buf })
 end
 

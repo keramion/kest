@@ -251,11 +251,14 @@ function M.property_note_entries(ix, key)
   return out
 end
 
---- Build options for `telescope.builtin.live_grep`, refusing missing vault roots.
+--- Build options for `telescope.builtin.live_grep`, refusing missing or partial vault roots.
 ---@param ctx table|nil
 ---@return { cwd: string, additional_args: string[] }|nil
 function M.search_opts(ctx)
-  local root = ctx and ctx.root and vault.inside(ctx.root, ".")
+  if not ctx or (ctx.ix and ctx.ix.partial) then
+    return nil
+  end
+  local root = ctx.root and vault.inside(ctx.root, ".")
   if not root then
     return nil
   end
@@ -337,6 +340,9 @@ local function create_and_open(ctx, root, raw_name, prompt_bufnr, actions)
   actions.close(prompt_bufnr)
   if ctx.ix and ctx.ix.reload then
     ctx.ix:reload(rel)
+  end
+  if ctx.changed then
+    ctx.changed()
   end
   open_note(root, rel)
 end
@@ -576,6 +582,10 @@ end
 --- Run Telescope `live_grep` scoped to the vault root with `--no-config`.
 ---@param ctx table
 function M.search(ctx)
+  if ctx and ctx.ix and ctx.ix.partial then
+    notify("needs a vault (open a note inside a vault or set RUSTIM_NOTES_VAULT)")
+    return
+  end
   local opts = M.search_opts(ctx)
   if not opts then
     notify("no valid vault root")
