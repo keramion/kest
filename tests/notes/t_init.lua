@@ -726,3 +726,71 @@ T.test("configured vault is not split by nested repository marker", function()
   vim.env.RUSTIM_NOTES_VAULT = old_env
   assert(ok, err)
 end)
+
+T.test("TextChangedI triggers blink.cmp on forward-typed [[ and ](", function()
+  local root = uv.fs_realpath(T.vault({ [".obsidian/app.json"] = "{}", ["a.md"] = "\n" }))
+  local old_blink = package.loaded["blink.cmp"]
+  local calls, visible = {}, false
+  package.loaded["blink.cmp"] = {
+    is_menu_visible = function()
+      return visible
+    end,
+    show = function(opts)
+      calls[#calls + 1] = opts
+    end,
+  }
+  local ok, err = pcall(with_setup, function()
+    local buf = open(root .. "/a.md")
+    built(buf)
+
+    local function step(line, col)
+      vim.api.nvim_buf_set_lines(buf, 0, 1, false, { line })
+      vim.api.nvim_win_set_cursor(0, { 1, col })
+      vim.api.nvim_exec_autocmds("TextChangedI", { buffer = buf })
+      visible = false
+      vim.wait(50)
+    end
+
+    -- Obsidian: typing [[ with autopairs turning [ -> [] then [[ -> [[]] triggers once.
+    step("[]", 1)
+    T.eq(#calls, 0)
+    step("[[]]", 2)
+    T.eq(#calls, 1)
+    T.eq(calls[1], { providers = { "lsp" } })
+
+    -- Backspacing from [[a]] to [[]] does not re-trigger.
+    step("[[a]]", 3)
+    calls = {}
+    step("[[]]", 2)
+    T.eq(#calls, 0)
+
+    -- A stale menu visible during TextChangedI that closes before the scheduled check still triggers.
+    step("[x]", 3)
+    T.eq(#calls, 0)
+    visible = true
+    step("[x]()", 4)
+    T.eq(#calls, 1)
+    T.eq(calls[1], { providers = { "lsp" } })
+
+    -- First key after InsertEnter (e.g. `A(` after existing `[x]`) triggers too.
+    calls = {}
+    vim.api.nvim_exec_autocmds("InsertLeave", { buffer = buf })
+    vim.api.nvim_buf_set_lines(buf, 0, 1, false, { "[x]" })
+    vim.api.nvim_win_set_cursor(0, { 1, 3 })
+    vim.api.nvim_exec_autocmds("InsertEnter", { buffer = buf })
+    step("[x]()", 4)
+    T.eq(#calls, 1)
+
+    -- GFM: [[ does not trigger, ]( still does.
+    vim.cmd("Notes flavor gfm")
+    calls = {}
+    step("[]", 1)
+    step("[[]]", 2)
+    T.eq(#calls, 0)
+    step("[x]", 3)
+    step("[x]()", 4)
+    T.eq(#calls, 1)
+  end)
+  package.loaded["blink.cmp"] = old_blink
+  assert(ok, err)
+end)

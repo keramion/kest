@@ -16,6 +16,8 @@ local buffers = {}
 local indexes = {}
 -- Per buffer: the newest of the scheduled re-index runs.
 local scheduled = {}
+-- Per buffer: previous line length during insert mode, to detect forward typing.
+local prev_line_len = {}
 
 local function notes(name)
   return require("rustim.notes." .. name)
@@ -86,7 +88,7 @@ local function index_for(root, flavor, partial)
             reindex(buf)
           end
         else
-          buffers[buf], scheduled[buf] = nil, nil
+          buffers[buf], scheduled[buf], prev_line_len[buf] = nil, nil, nil
         end
       end
     end
@@ -506,10 +508,71 @@ function M.setup()
       guard_hover(api.nvim_get_current_win())
     end,
   })
+  -- `nvim-autopairs` inserts closing `]`/`)` after `[`/`(`, overwriting the last
+  -- typed character before `blink.cmp` sees `TextChangedI`. Re-trigger `blink.cmp`
+  -- on forward-typed `[[` or `](` when note completion has an active context.
+  local function record_line(buf)
+    if buffers[buf] and api.nvim_buf_is_valid(buf) and api.nvim_get_current_buf() == buf then
+      local row = api.nvim_win_get_cursor(0)[1] - 1
+      local line = api.nvim_buf_get_lines(buf, row, row + 1, false)[1] or ""
+      prev_line_len[buf] = { row = row, len = #line }
+    end
+  end
+
+  local function maybe_complete(buf)
+    local state = buffers[buf]
+    if not (state and state.ix and api.nvim_buf_is_valid(buf) and api.nvim_get_current_buf() == buf) then
+      return
+    end
+    local cursor = api.nvim_win_get_cursor(0)
+    local row, col = cursor[1] - 1, cursor[2]
+    local line = api.nvim_buf_get_lines(buf, row, row + 1, false)[1] or ""
+    local prev = prev_line_len[buf]
+    prev_line_len[buf] = { row = row, len = #line }
+    if not prev or prev.row ~= row or #line <= prev.len or col < 2 then
+      return
+    end
+    local pair = line:sub(col - 1, col)
+    local profile = notes("flavor").get(state.flavor)
+    if not ((pair == "[[" and profile.wikilinks) or pair == "](") then
+      return
+    end
+    local blink = package.loaded["blink.cmp"]
+    if not (blink and type(blink.show) == "function") then
+      return
+    end
+    if not notes("complete").context(line, col, profile) then
+      return
+    end
+    -- Run after blink.cmp's own TextChangedI listener so a stale buffer-word menu
+    -- closes first; restrict to `lsp` so code fences never fall back to buffer words.
+    vim.schedule(function()
+      if api.nvim_buf_is_valid(buf) and api.nvim_get_current_buf() == buf then
+        if not (type(blink.is_menu_visible) == "function" and blink.is_menu_visible()) then
+          blink.show({ providers = { "lsp" } })
+        end
+      end
+    end)
+  end
+
   on({ "TextChanged", "TextChangedI" }, nil, function(buf)
     if buffers[buf] then
       reindex_soon(buf)
     end
+  end)
+  on("InsertEnter", nil, record_line)
+  on("CursorMovedI", nil, function(buf)
+    local prev = prev_line_len[buf]
+    if prev and buffers[buf] and api.nvim_buf_is_valid(buf) and api.nvim_get_current_buf() == buf then
+      local row = api.nvim_win_get_cursor(0)[1] - 1
+      if row ~= prev.row then
+        record_line(buf)
+      end
+    end
+  end)
+  on("TextChangedI", nil, maybe_complete)
+  on("InsertLeave", nil, function(buf)
+    prev_line_len[buf] = nil
   end)
   on("BufWritePost", nil, saved)
   on("BufFilePost", nil, function(buf)
@@ -528,7 +591,7 @@ function M.setup()
     if package.loaded["rustim.notes.lsp"] then
       notes("lsp").forget(buf)
     end
-    buffers[buf], scheduled[buf] = nil, nil
+    buffers[buf], scheduled[buf], prev_line_len[buf] = nil, nil, nil
   end)
   -- Files may have changed outside the editor.
   on("FocusGained", nil, function()
