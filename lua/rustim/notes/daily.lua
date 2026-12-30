@@ -14,15 +14,6 @@ local function notify(msg, level)
   vim.notify("notes: " .. msg, level or vim.log.levels.WARN)
 end
 
-local function has_dot_component(rel)
-  for part in rel:gmatch("[^/]+") do
-    if part:sub(1, 1) == "." then
-      return true
-    end
-  end
-  return false
-end
-
 local function rel_under(real_root, path)
   local prefix = real_root:sub(-1) == "/" and real_root or (real_root .. "/")
   if not vim.startswith(path, prefix) then
@@ -89,7 +80,7 @@ local function read_and_expand(tpath, title, when, trailing_nl)
 end
 
 local function resolve_template_file(root, real_root, rel, require_regular)
-  if type(rel) ~= "string" or rel == "" or has_dot_component(rel) then
+  if type(rel) ~= "string" or rel == "" or vault.has_dot_component(rel) then
     return nil, "template path is not allowed"
   end
   local candidates = rel:sub(-3) == ".md" and { rel } or { rel .. ".md", rel }
@@ -98,7 +89,7 @@ local function resolve_template_file(root, real_root, rel, require_regular)
     if p then
       local r = rel_under(real_root, p)
       -- Recheck after symlink resolution so a link cannot read into .obsidian or non-md files.
-      if r and not has_dot_component(r) and r:sub(-3) == ".md" then
+      if r and not vault.has_dot_component(r) and r:sub(-3) == ".md" then
         local st = require_regular and uv.fs_lstat(p) or uv.fs_stat(p)
         if st and st.type == "file" then
           return p, nil
@@ -137,7 +128,7 @@ function M.open(ctx, offset)
 
   local cfg = vault.obsidian_settings(root).daily
   local folder = cfg.folder
-  if folder and has_dot_component(folder) then
+  if folder and vault.has_dot_component(folder) then
     local err = "daily notes folder cannot contain hidden components: " .. folder
     notify(err, vim.log.levels.ERROR)
     return nil, err
@@ -152,7 +143,7 @@ function M.open(ctx, offset)
 
   local rel = (folder and (folder .. "/") or "") .. formatted .. ".md"
   -- Stricter than vault.writable: a vault setting must not place notes in `.github/`.
-  if has_dot_component(rel) then
+  if vault.has_dot_component(rel) then
     local err = "daily note path cannot contain hidden components: " .. rel
     notify(err, vim.log.levels.ERROR)
     return nil, err
@@ -218,7 +209,7 @@ local function list_templates(tdir)
       break
     end
     local rel = platform.is_win and name:gsub("\\", "/") or name
-    if not has_dot_component(rel) and rel:sub(-3) == ".md" then
+    if not vault.has_dot_component(rel) and rel:sub(-3) == ".md" then
       -- lstat guarantees symlinks are never listed regardless of dirent support.
       local lst = uv.fs_lstat(tdir .. "/" .. rel)
       if lst and lst.type == "file" then
@@ -251,14 +242,14 @@ function M.insert_template(ctx)
     notify("no templates folder configured in .obsidian/templates.json")
     return
   end
-  if has_dot_component(folder) then
+  if vault.has_dot_component(folder) then
     notify("templates folder cannot contain hidden components: " .. folder, vim.log.levels.ERROR)
     return
   end
 
   local tdir = vault.inside(root, folder)
   local tdir_rel = tdir and rel_under(real_root, tdir) or nil
-  if not tdir_rel or has_dot_component(tdir_rel) then
+  if not tdir_rel or vault.has_dot_component(tdir_rel) then
     notify("templates folder is not allowed: " .. folder, vim.log.levels.ERROR)
     return
   end
@@ -286,7 +277,7 @@ function M.insert_template(ctx)
     if choice == nil then
       return
     end
-    if type(choice) ~= "string" or choice == "" or has_dot_component(choice) or choice:sub(-3) ~= ".md" then
+    if type(choice) ~= "string" or choice == "" or vault.has_dot_component(choice) or choice:sub(-3) ~= ".md" then
       notify("invalid template selection", vim.log.levels.ERROR)
       return
     end

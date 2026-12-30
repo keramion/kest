@@ -43,14 +43,15 @@ function M.lines(data)
   return out
 end
 
---- Read a regular file up to max_bytes (default 2 MiB) and return its lines.
+--- Read a regular file up to max_bytes (default 2 MiB) and return its bytes and
+--- mode. A symlink is refused, so callers that allow one must resolve it first.
 ---@param path string
 ---@param max_bytes? integer
----@return string[]|nil, string|nil
-function M.read(path, max_bytes)
+---@return string|nil data, integer|string mode_or_err
+function M.read_raw(path, max_bytes)
   local limit = max_bytes or DEFAULT_MAX_BYTES
 
-  local st, stat_err = uv.fs_stat(path)
+  local st, stat_err = uv.fs_lstat(path)
   if not st then
     return nil, stat_err
   end
@@ -66,7 +67,7 @@ function M.read(path, max_bytes)
     return nil, open_err
   end
 
-  -- Re-check the opened descriptor in case the path changed between stat and open.
+  -- Re-check the opened descriptor in case the path changed between lstat and open.
   local fst, fstat_err = uv.fs_fstat(fd)
   if not fst then
     uv.fs_close(fd)
@@ -103,7 +104,19 @@ function M.read(path, max_bytes)
   end
 
   uv.fs_close(fd)
-  return M.lines(table.concat(chunks))
+  return table.concat(chunks), fst.mode
+end
+
+--- `read_raw` split into lines.
+---@param path string
+---@param max_bytes? integer
+---@return string[]|nil, string|nil
+function M.read(path, max_bytes)
+  local data, err = M.read_raw(path, max_bytes)
+  if not data then
+    return nil, err
+  end
+  return M.lines(data)
 end
 
 --- Case-fold Unicode text; string.lower only handles ASCII.

@@ -28,6 +28,27 @@ local function with_buf(opts, fn)
   if not ok then error(err, 0) end
 end
 
+T.test("relative keeps the file name even when a folder is called the same", function()
+  T.eq(vault.relative("a/b.md", "a/c.md"), "c.md")
+  T.eq(vault.relative("a/b.md", "d.md"), "../d.md")
+  T.eq(vault.relative("b.md", "a/c.md"), "a/c.md")
+  T.eq(vault.relative(nil, "a/c.md"), "a/c.md")
+  T.eq(vault.relative("x.md/n.md", "x.md"), "../x.md")
+end)
+
+T.test("has_dot_component finds a hidden part at any depth", function()
+  T.eq(vault.has_dot_component(".a/b.md"), true)
+  T.eq(vault.has_dot_component("a/.b.md"), true)
+  T.eq(vault.has_dot_component("a.b/c.md"), false)
+end)
+
+T.test("write_new removes the folders it made when a deeper one fails", function()
+  local root = T.vault({})
+  local ok = vault.write_new(root, "new/" .. string.rep("n", 300) .. "/a.md", "x")
+  T.eq(ok, false)
+  T.eq(uv.fs_lstat(root .. "/new"), nil)
+end)
+
 T.test("inside accepts existing file and vault root", function()
   local root = T.vault({ ["a.md"] = "hello", ["sub/b.md"] = "world" })
   T.eq(vault.inside(root, root .. "/a.md"), root .. "/a.md")

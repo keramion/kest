@@ -50,6 +50,20 @@ local function note_req(from, to)
   return { kind = "note", from = from, to = to }
 end
 
+T.test("heading rename leaves an anchor that decodes to NUL alone", function()
+  local ix = build_ix({ ["a.md"] = "# h", ["b.md"] = "[x](a.md#%00)" }, "gfm")
+  local plan = assert(rename.plan(ix, { kind = "heading", rel = "a.md", line = 0, new = "new" }))
+  T.eq(plan.edits["b.md"], nil)
+end)
+
+T.test("heading rename copes with a target that now decodes to NUL on disk", function()
+  local ix, root = build_ix({ ["a.md"] = "# h", ["b.md"] = "[x](a.md#h)" }, "gfm")
+  -- Same length, so the stale backlink still points at a link.
+  vim.fn.writefile({ "[x](%00x#h)" }, root .. "/b.md")
+  local plan = assert(rename.plan(ix, { kind = "heading", rel = "a.md", line = 0, new = "new" }))
+  T.eq(plan.edits["b.md"], nil)
+end)
+
 T.test("refuses unless ix.ready", function()
   local ix = build_ix({ ["a.md"] = "# A" }, "obsidian", { not_ready = true })
   local plan, err = rename.plan(ix, note_req("a.md", "b.md"))

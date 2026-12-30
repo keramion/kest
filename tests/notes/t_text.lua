@@ -99,6 +99,23 @@ T.test("read fails on missing file", function()
   T.eq(type(err), "string")
 end)
 
+T.test("read_raw returns the untouched bytes and the file mode", function()
+  local root = T.vault({ ["a.md"] = "\xef\xbb\xbfone\r\n" })
+  local data, mode = text.read_raw(root .. "/a.md")
+  T.eq(data, "\xef\xbb\xbfone\r\n")
+  T.eq(type(mode), "number")
+end)
+
+T.test("read and read_raw refuse a symlink", function()
+  local root = T.vault({ ["a.md"] = "secret" })
+  assert(vim.uv.fs_symlink(root .. "/a.md", root .. "/link.md"))
+  for _, read in ipairs({ text.read, text.read_raw }) do
+    local data, err = read(root .. "/link.md")
+    T.eq(data, nil)
+    T.eq(type(err), "string")
+  end
+end)
+
 -- One stray NUL byte in a heading must not drop the whole note from the index.
 T.test("a NUL byte in a heading does not raise", function()
   local index = require("rustim.notes.index")

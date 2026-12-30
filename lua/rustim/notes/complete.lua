@@ -4,6 +4,7 @@ local flavor = require("rustim.notes.flavor")
 local inline = require("rustim.notes.inline")
 local resolve = require("rustim.notes.resolve")
 local text = require("rustim.notes.text")
+local vault = require("rustim.notes.vault")
 
 local CompletionItemKind = vim.lsp.protocol.CompletionItemKind
 
@@ -287,35 +288,6 @@ local function tag_items(ix, ctx, row, col)
   return sort_by_label(items)
 end
 
-local function split_parts(path)
-  local parts = {}
-  if type(path) ~= "string" or path == "" or path == "." then
-    return parts
-  end
-  for seg in path:gmatch("[^/]+") do
-    parts[#parts + 1] = seg
-  end
-  return parts
-end
-
-local function relative_path(from_rel, to_rel)
-  local from_dir = (type(from_rel) == "string" and from_rel ~= "") and vim.fs.dirname(from_rel) or ""
-  local from_parts = split_parts(from_dir)
-  local to_parts = split_parts(to_rel)
-  local common = 0
-  while common < #from_parts and common < #to_parts - 1 and from_parts[common + 1] == to_parts[common + 1] do
-    common = common + 1
-  end
-  local out = {}
-  for _ = common + 1, #from_parts do
-    out[#out + 1] = ".."
-  end
-  for i = common + 1, #to_parts do
-    out[#out + 1] = to_parts[i]
-  end
-  return table.concat(out, "/")
-end
-
 -- RFC 3986 unreserved characters and `/` stay literal so paths remain valid URL references
 -- without splitting on `#`, spaces, or parentheses in inline.lua.
 local function percent_encode_path(path)
@@ -328,7 +300,7 @@ local function path_items(ix, from_rel, ctx, row, col)
   local prefix = text.fold(ctx.prefix)
   local items = {}
   for _, rel in ipairs(sorted_doc_rels(ix)) do
-    local rel_path = relative_path(from_rel, rel)
+    local rel_path = vault.relative(from_rel, rel)
     local encoded = percent_encode_path(rel_path)
     if starts_with(text.fold(rel_path), prefix) or starts_with(text.fold(encoded), prefix) then
       items[#items + 1] = make_item(rel_path, encoded, row, ctx.start_col, col, {

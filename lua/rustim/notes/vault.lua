@@ -148,17 +148,46 @@ local function inside_real(real_root, path)
   return resolved
 end
 
-local function has_dot_component(rel)
+--- True if any component of `rel` is hidden.
+---@param rel string
+---@return boolean
+function M.has_dot_component(rel)
   for part in rel:gmatch("[^/]+") do
     if part:sub(1, 1) == "." then return true end
   end
   return false
 end
 
+--- The path that leads from the note `from_rel` to the file `to_rel`, both
+--- relative to the root. The file name is always kept, even when a folder on the
+--- way is called the same.
+---@param from_rel string|nil
+---@param to_rel string
+---@return string
+function M.relative(from_rel, to_rel)
+  local from = {}
+  if from_rel and from_rel ~= "" then
+    for seg in vim.fs.dirname(from_rel):gmatch("[^/]+") do
+      if seg ~= "." then from[#from + 1] = seg end
+    end
+  end
+  local to = vim.split(to_rel, "/", { plain = true, trimempty = true })
+  local common = 0
+  while common < #from and common < #to - 1 and from[common + 1] == to[common + 1] do
+    common = common + 1
+  end
+  local out = {}
+  for _ = common + 1, #from do
+    out[#out + 1] = ".."
+  end
+  vim.list_extend(out, to, common + 1)
+  return table.concat(out, "/")
+end
+
 -- GitHub keeps community documents in a top-level `.github/`, and a rename has
 -- to be able to update their links, so that one hidden folder may be written.
 local function is_hidden_target(rel)
-  return has_dot_component((rel:gsub("^%.github/", "")))
+  return M.has_dot_component((rel:gsub("^%.github/", "")))
 end
 
 --- Return the resolved realpath of `path` if it stays inside `root`, else nil.
@@ -249,11 +278,23 @@ function M.root_for(path)
   return { root = real_root, flavor = name }
 end
 
-local function ensure_dirs(real_root, dir)
-  if dir == real_root then return true, nil end
+--- Create the missing folders of `dir` below `real_root`. Returns those it made,
+--- outermost first, so a caller can take them back; on failure none are left.
+---@param real_root string
+---@param dir string
+---@return string[]|nil, string|nil
+function M.ensure_dirs(real_root, dir)
+  if dir == real_root then return {}, nil end
   local prefix = real_root:sub(-1) == "/" and real_root or (real_root .. "/")
   if not vim.startswith(dir, prefix) then
-    return false, "path is outside vault"
+    return nil, "path is outside vault"
+  end
+  local created = {}
+  local function refuse(err)
+    for i = #created, 1, -1 do
+      uv.fs_rmdir(created[i])
+    end
+    return nil, err
   end
   local cur = real_root
   for seg in dir:sub(#prefix + 1):gmatch("[^/]+") do
@@ -262,18 +303,21 @@ local function ensure_dirs(real_root, dir)
     local lst = uv.fs_lstat(cur)
     if not lst then
       local ok, err, name = uv.fs_mkdir(cur, DIR_MODE)
-      if not ok then
-        if name ~= "EEXIST" then return false, err end
+      if ok then
+        created[#created + 1] = cur
+      elseif name ~= "EEXIST" then
+        return refuse(err)
+      else
         lst = uv.fs_lstat(cur)
         if not lst or lst.type ~= "directory" then
-          return false, "parent path is not a directory: " .. cur
+          return refuse("parent path is not a directory: " .. cur)
         end
       end
     elseif lst.type ~= "directory" then
-      return false, "parent path is not a directory: " .. cur
+      return refuse("parent path is not a directory: " .. cur)
     end
   end
-  return true, nil
+  return created, nil
 end
 
 --- Create a new Markdown file inside `root`, creating missing parent folders.
@@ -291,8 +335,8 @@ function M.write_new(root, rel, text)
   local real_root = real_root_of(root)
   if not real_root then return false, "vault root does not exist" end
 
-  local dok, derr = ensure_dirs(real_root, vim.fs.dirname(path))
-  if not dok then return false, derr end
+  local made, derr = M.ensure_dirs(real_root, vim.fs.dirname(path))
+  if not made then return false, derr end
 
   -- "wx" creates exclusively so an existing file can never be overwritten.
   local fd, oerr = uv.fs_open(path, "wx", FILE_MODE)
