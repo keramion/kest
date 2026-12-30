@@ -25,9 +25,121 @@ local function is_note(rel)
   return rel:sub(-3) == ".md"
 end
 
-local function name_key(rel)
+local function base_stem(rel)
   local name = vim.fs.basename(rel)
-  return text.fold(is_note(name) and name:sub(1, -4) or name)
+  return is_note(name) and name:sub(1, -4) or name
+end
+
+local function name_key(rel)
+  return text.fold(base_stem(rel))
+end
+
+-- Chunked sorted array of note completion entries ordered by (fold_label, label).
+-- Keeping chunks bounded avoids O(n^2) array shifts when indexing large vaults
+-- while letting `complete` emit all notes in order with no per-keystroke sort.
+local CHUNK_MAX = 256
+local CHUNK_HALF = 128
+
+local function note_less(a, b)
+  if a.fold_label ~= b.fold_label then
+    return a.fold_label < b.fold_label
+  end
+  return a.label < b.label
+end
+
+local function set_entry_presentation(entry, ambiguous)
+  if ambiguous then
+    entry.label = entry.rel
+    entry.fold_label = entry.fold_rel
+    entry.detail = nil
+  else
+    entry.label = entry.stem
+    entry.fold_label = entry.fold_stem
+    entry.detail = entry.rel ~= entry.stem .. ".md" and entry.rel or nil
+  end
+end
+
+local function find_chunk(chunks, entry)
+  local low, high = 1, #chunks
+  while low < high do
+    local mid = math.floor((low + high) / 2)
+    local chunk = chunks[mid]
+    if note_less(chunk[#chunk], entry) then
+      low = mid + 1
+    else
+      high = mid
+    end
+  end
+  return low
+end
+
+local function chunks_insert(chunks, entry)
+  if #chunks == 0 then
+    chunks[1] = { entry }
+    return
+  end
+  local ci = find_chunk(chunks, entry)
+  local chunk = chunks[ci]
+  local low, high = 1, #chunk + 1
+  while low < high do
+    local mid = math.floor((low + high) / 2)
+    if note_less(chunk[mid], entry) then
+      low = mid + 1
+    else
+      high = mid
+    end
+  end
+  table.insert(chunk, low, entry)
+  if #chunk > CHUNK_MAX then
+    local right = {}
+    local n = 0
+    for i = CHUNK_HALF + 1, #chunk do
+      n = n + 1
+      right[n] = chunk[i]
+      chunk[i] = nil
+    end
+    table.insert(chunks, ci + 1, right)
+  end
+end
+
+local function chunks_remove(chunks, entry)
+  if #chunks == 0 then
+    return
+  end
+  local ci = find_chunk(chunks, entry)
+  local chunk = chunks[ci]
+  local low, high = 1, #chunk
+  while low < high do
+    local mid = math.floor((low + high) / 2)
+    if note_less(chunk[mid], entry) then
+      low = mid + 1
+    else
+      high = mid
+    end
+  end
+  if chunk[low] ~= entry then
+    return
+  end
+  table.remove(chunk, low)
+  if #chunk == 0 then
+    table.remove(chunks, ci)
+  end
+end
+
+-- When a name key crosses between 1 and 2 owners, only the single existing note
+-- changes between stem and rel presentation, so keeping `note_chunks` sorted is O(1) entries.
+local function refresh_sibling(ix, key, ambiguous)
+  local list = ix.by_name[key]
+  if not list or #list ~= 1 then
+    return
+  end
+  local sole = ix.note_entries[list[1]]
+  if not sole then
+    return
+  end
+  chunks_remove(ix.note_chunks, sole)
+  set_entry_presentation(sole, ambiguous)
+  chunks_insert(ix.note_chunks, sole)
 end
 
 -- Lists stay sorted and free of repeats, so lookups do not depend on the order
@@ -72,13 +184,21 @@ end
 -- Forgets everything the maps know about `rel`, but keeps its disk state.
 local function unmap(ix, rel)
   local doc = ix.docs[rel]
+  local was_other = ix.other[rel]
   if doc then
     for _, alias in ipairs(doc.props.aliases or {}) do
       map_drop(ix.by_alias, text.fold(alias), rel)
     end
+    local entry = ix.note_entries[rel]
+    if entry then
+      chunks_remove(ix.note_chunks, entry)
+      ix.note_entries[rel] = nil
+    end
   end
-  if doc or ix.other[rel] then
-    map_drop(ix.by_name, name_key(rel), rel)
+  if doc or was_other then
+    local key = name_key(rel)
+    map_drop(ix.by_name, key, rel)
+    refresh_sibling(ix, key, false)
   end
   ix.docs[rel], ix.other[rel], ix.dirty[rel] = nil, nil, nil
 end
@@ -129,7 +249,19 @@ function Index:set(rel, lines, opts)
   end
   self.docs[rel] = doc
   self.dirty[rel] = opts and opts.dirty or nil
-  map_add(self.by_name, name_key(rel), rel)
+  local stem = base_stem(rel)
+  local fold_stem = text.fold(stem)
+  refresh_sibling(self, fold_stem, true)
+  map_add(self.by_name, fold_stem, rel)
+  local entry = {
+    rel = rel,
+    stem = stem,
+    fold_stem = fold_stem,
+    fold_rel = text.fold(rel),
+  }
+  set_entry_presentation(entry, #self.by_name[fold_stem] > 1)
+  self.note_entries[rel] = entry
+  chunks_insert(self.note_chunks, entry)
   for _, alias in ipairs(doc.props.aliases or {}) do
     map_add(self.by_alias, text.fold(alias), rel)
   end
@@ -138,8 +270,15 @@ end
 --- Record a file that is linkable by name but never parsed.
 ---@param rel string
 function Index:add_other(rel)
+  if self.other[rel] then
+    return
+  end
+  local key = name_key(rel)
+  if not self.docs[rel] then
+    refresh_sibling(self, key, true)
+  end
   self.other[rel] = true
-  map_add(self.by_name, name_key(rel), rel)
+  map_add(self.by_name, key, rel)
 end
 
 ---@param rel string
@@ -359,6 +498,8 @@ function M.new(root, flavor_name)
     other = {},
     by_name = {},
     by_alias = {},
+    note_entries = {},
+    note_chunks = {},
     stats = {},
     dirty = {},
     oversized = {},

@@ -180,6 +180,21 @@ local function record(cache, tick, first, old_last, new_last)
   change.tick = tick
 end
 
+-- Shifts the sparse per-line marks/scan cache to match an edit replacing rows
+-- `[first, old_last)` with `new_count` lines, dropping only the edited slots.
+local function shift_lines(entries, old_count, first, old_last, new_count)
+  local delta = new_count - (old_last - first)
+  if delta ~= 0 then
+    table.move(entries, old_last + 1, old_count, first + new_count + 1)
+    for i = old_count, old_count + delta + 1, -1 do
+      entries[i] = nil
+    end
+  end
+  for i = first + 1, first + new_count do
+    entries[i] = nil
+  end
+end
+
 -- The parse of `buf` as it is now. The recorded edits are only trusted if they
 -- account for the current tick and length; a buffer can also change without
 -- reporting it, such as under 'inccommand'.
@@ -189,29 +204,42 @@ local function parsed(buf, state)
   if cache and cache.doc.profile == state.profile then
     local change = cache.change
     if not change and cache.tick == tick then
-      return cache.doc
+      return cache.doc, cache.marks
     end
     if change and change.tick == tick then
       local src = cache.doc.src
-      if #src - change.old_last + change.new_last == api.nvim_buf_line_count(buf) then
+      local old_count = #src
+      if old_count - change.old_last + change.new_last == api.nvim_buf_line_count(buf) then
         local new = api.nvim_buf_get_lines(buf, change.first, change.new_last, false)
         parse.update(cache.doc, change.first, change.old_last, new)
+        -- Buffer edits invalidate table widths globally, but unchanged lines keep their cache.
+        cache.marks.widths = {}
+        shift_lines(cache.marks.lines, old_count, change.first, change.old_last, #new)
         cache.tick, cache.change = tick, nil
-        return cache.doc
+        return cache.doc, cache.marks
       end
     end
   end
   local doc = parse.tracked(api.nvim_buf_get_lines(buf, 0, -1, false), state.profile)
-  state.cache = { tick = tick, doc = doc }
-  return doc
+  local mark_cache = { profile = state.profile, lines = {}, widths = {} }
+  state.cache = { tick = tick, doc = doc, marks = mark_cache }
+  return doc, mark_cache
 end
 
 local function compute(buf, state, first, last, width, raw)
-  local doc = parsed(buf, state)
+  local doc, mark_cache = parsed(buf, state)
   local opts = { nerd = vim.g.have_nerd_font ~= false, width = width }
-  return vim.tbl_filter(function(mark)
-    return not raw[1] or mark[1] < raw[1] or mark[1] >= raw[2]
-  end, marks.compute(doc.src, doc.L, first, last, state.profile, opts))
+  if raw[1] and raw[1] < last and raw[2] > first then
+    local out = {}
+    if first < raw[1] then
+      vim.list_extend(out, marks.compute(doc.src, doc.L, first, raw[1], state.profile, opts, mark_cache))
+    end
+    if raw[2] < last then
+      vim.list_extend(out, marks.compute(doc.src, doc.L, raw[2], last, state.profile, opts, mark_cache))
+    end
+    return out
+  end
+  return marks.compute(doc.src, doc.L, first, last, state.profile, opts, mark_cache)
 end
 
 --- The marks to draw for the rows `first` up to but excluding `last` of the

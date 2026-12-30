@@ -6,6 +6,7 @@ local here = vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h")
 vim.opt.rtp:prepend(vim.fn.fnamemodify(here, ":h:h"))
 vim.cmd("filetype plugin indent off")
 
+local complete = require("rustim.notes.complete")
 local index = require("rustim.notes.index")
 local render = require("rustim.notes.render")
 local resolve = require("rustim.notes.resolve")
@@ -122,6 +123,45 @@ report(("marks for a screen, %d lines, after an edit"):format(LONG), timed(funct
   api.nvim_buf_set_lines(buf, i, i + 1, false, { "edited " .. i })
   render.window_marks(0, 0, 40)
 end, 10), 2)
+
+local comp_ix = index.new(root, "obsidian")
+for i = 1, NOTES do
+  comp_ix:set(("d%d/Note %d.md"):format(i % FOLDERS, (i * 7919) % NOTES), {})
+end
+report(("complete [[ with %d notes"):format(NOTES), timed(function()
+  local items = complete.items(comp_ix, "a.md", "[[", 0, 2)
+  assert(#items == NOTES, "unexpected item count " .. #items)
+end, 1), 8)
+
+local tbl_lines = { "| a | b |", "|---|---|" }
+for i = 3, LONG do
+  tbl_lines[i] = "| **x" .. i .. "** | [[n]] |"
+end
+local tbuf = api.nvim_create_buf(true, false)
+api.nvim_buf_set_lines(tbuf, 0, -1, false, tbl_lines)
+api.nvim_set_current_buf(tbuf)
+render.attach(tbuf, flavor.get("obsidian"))
+render.window_marks(0, 0, 40)
+report(("redraw inside a %d-row table"):format(LONG), timed(function(i)
+  api.nvim_win_set_cursor(0, { 10 + i, 0 })
+  render.window_marks(0, 0, 40)
+end, 10), 2)
+
+local para_chunk = "word **bold** `code` [[note]] #tag [link](https://example.com) "
+for _, kb in ipairs({ 16, 64 }) do
+  local para = para_chunk:rep(math.floor((kb * 1024) / #para_chunk))
+  local pbuf = api.nvim_create_buf(true, false)
+  api.nvim_buf_set_lines(pbuf, 0, -1, false, { para, "second line", "third line" })
+  api.nvim_set_current_buf(pbuf)
+  render.attach(pbuf, flavor.get("obsidian"))
+  -- Move off the paragraph so the first draw scans and caches it.
+  api.nvim_win_set_cursor(0, { 2, 0 })
+  render.window_marks(0, 0, 3)
+  report(("redraw with one %d KiB paragraph"):format(kb), timed(function(i)
+    api.nvim_win_set_cursor(0, { (i % 2) + 2, 0 })
+    render.window_marks(0, 0, 3)
+  end, 10), 2)
+end
 
 vim.fn.delete(root, "rf")
 io.write(missed == 0 and "all budgets met\n" or (missed .. " budget(s) missed\n"))

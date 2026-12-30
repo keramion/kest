@@ -396,3 +396,31 @@ T.test("wide-character task states are concealed with their whole brackets", fun
   local nerd_row = screen_row("- [日] hi", obsidian, nerd)
   assert(not nerd_row:find("]", 1, true), "stray closing bracket left visible: " .. nerd_row)
 end)
+
+T.test("shared cache matches uncached output and invalidates widths when nerd changes", function()
+  local inline = require("rustim.notes.inline")
+  local lines = { "| h | i |", "|--:|---|", "| **b** | ![[Note]] |", "", "**x** ==%%y%%==" }
+  local L = parse.lines(lines, obsidian)
+  local cache = {}
+
+  local uncached_text = marks.compute(lines, L, 0, #lines, obsidian, narrow)
+  local cached_text = marks.compute(lines, L, 0, #lines, obsidian, narrow, cache)
+  T.eq(cached_text, uncached_text)
+
+  local scans, scan = 0, inline.scan
+  inline.scan = function(...)
+    scans = scans + 1
+    return scan(...)
+  end
+  local ok, err = pcall(function()
+    T.eq(marks.compute(lines, L, 0, #lines, obsidian, narrow, cache), uncached_text)
+    T.eq(scans, 0, "cached lines must not be rescanned")
+  end)
+  inline.scan = scan
+  assert(ok, err)
+
+  -- Switching nerd mode changes embed width, so table column widths must be recomputed.
+  local uncached_nerd = marks.compute(lines, L, 0, #lines, obsidian, nerd)
+  local cached_nerd = marks.compute(lines, L, 0, #lines, obsidian, nerd, cache)
+  T.eq(cached_nerd, uncached_nerd)
+end)

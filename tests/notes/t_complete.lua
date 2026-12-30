@@ -491,3 +491,52 @@ T.test("note completion before an existing #anchor does not add ]]", function()
   T.eq(#items, 1)
   T.eq(items[1].textEdit.newText, "Alpha")
 end)
+
+T.test("note completion with 5000 notes stays under 8 ms", function()
+  local root = T.vault({})
+  local ix = index.new(root, "obsidian")
+  for i = 1, 5000 do
+    ix:set(("d%d/Note %d.md"):format(i % 50, (i * 7919) % 5000), {})
+  end
+  local s = vim.uv.hrtime()
+  local items = complete.items(ix, "a.md", "[[", 0, 2)
+  local ms = (vim.uv.hrtime() - s) / 1e6
+  T.eq(#items, 5000)
+  T.eq(items[1].label, "Note 0")
+  T.eq(items[5000].label, "Note 999")
+  io.write(("  completion 5000 notes: %.2f ms\n"):format(ms))
+  assert(ms < 8, ("completion %.1f ms, budget 8"):format(ms))
+end)
+
+T.test("note completion tracks ambiguity transitions when notes and attachments change", function()
+  local ix = index.new("/vault", "obsidian")
+  ix:set("a/Same.md", {})
+  ix:set("z/Other.md", {})
+  T.eq(labels(complete.items(ix, "z/Other.md", "[[", 0, 2)), { "Other", "Same" })
+
+  -- Adding a colliding note switches both to rel paths and re-sorts them.
+  ix:set("b/same.md", {})
+  local collided = complete.items(ix, "z/Other.md", "[[", 0, 2)
+  T.eq(labels(collided), { "a/Same.md", "b/same.md", "Other" })
+  T.eq(collided[1].detail, nil)
+
+  -- Adding a third collision keeps all three as rel paths.
+  ix:set("c/SAME.md", {})
+  T.eq(labels(complete.items(ix, "z/Other.md", "[[", 0, 2)), { "a/Same.md", "b/same.md", "c/SAME.md", "Other" })
+
+  -- Dropping back to two keeps rel paths; dropping to one restores the stem and detail.
+  ix:remove("c/SAME.md")
+  T.eq(labels(complete.items(ix, "z/Other.md", "[[", 0, 2)), { "a/Same.md", "b/same.md", "Other" })
+  ix:remove("b/same.md")
+  local resolved = complete.items(ix, "z/Other.md", "[[", 0, 2)
+  T.eq(labels(resolved), { "Other", "Same" })
+  T.eq(resolved[2].detail, "a/Same.md")
+
+  -- An attachment whose full basename matches a note's stem also makes the note ambiguous.
+  ix:set("sub/pic.png.md", {})
+  T.eq(labels(complete.items(ix, "z/Other.md", "[[pic", 0, 5)), { "pic.png" })
+  ix:add_other("img/pic.png")
+  T.eq(labels(complete.items(ix, "z/Other.md", "[[pic", 0, 5)), { "sub/pic.png.md" })
+  ix:remove("img/pic.png")
+  T.eq(labels(complete.items(ix, "z/Other.md", "[[pic", 0, 5)), { "pic.png" })
+end)
