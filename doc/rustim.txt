@@ -36,8 +36,9 @@ Full documentation lives in `USERGUIDE.md` in your rustim config directory.
 
 Markdown files are linked, checked and rendered in place, as Obsidian or as
 GitHub Markdown. A vault is the nearest parent folder with `.obsidian`,
-`.git`, `.jj` or `.github`; `RUSTIM_NOTES_VAULT` or
-`vim.g.rustim_notes.vault` names one to use from anywhere.
+`.git`, `.jj` or `.github`; `.obsidian` wins even when it is further up.
+`RUSTIM_NOTES_VAULT` or `vim.g.rustim_notes.vault` names one to use from
+anywhere.
 
 :Notes [command]                                                   *:Notes*
     Commands: switcher (default), new, daily [offset], search, backlinks,
