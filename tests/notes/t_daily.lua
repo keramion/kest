@@ -523,3 +523,24 @@ T.test("open refuses a date format that leads into a hidden folder", function()
     T.eq(list_all(root), { ".obsidian/daily-notes.json" })
   end)
 end)
+
+T.test("insert_template refuses a template that became a symlink after listing", function()
+  local root = T.vault({
+    [".obsidian/templates.json"] = '{"folder":"tpl"}',
+    ["other.md"] = "OTHER\n",
+    ["tpl/t.md"] = "REGULAR\n",
+  })
+  local select, notify = vim.ui.select, vim.notify
+  vim.ui.select = function(_, _, cb)
+    assert(os.remove(root .. "/tpl/t.md"))
+    assert(vim.uv.fs_symlink("../other.md", root .. "/tpl/t.md"))
+    cb("t.md")
+  end
+  vim.notify = function() end
+  local buf = vim.api.nvim_create_buf(true, false)
+  local ok, err = pcall(require("rustim.notes.daily").insert_template, { root = root, buf = buf })
+  vim.ui.select, vim.notify = select, notify
+  assert(ok, err)
+  T.eq(vim.api.nvim_buf_get_lines(buf, 0, -1, false), { "" })
+  vim.api.nvim_buf_delete(buf, { force = true })
+end)

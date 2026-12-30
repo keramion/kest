@@ -53,18 +53,44 @@ local function build(entry)
   end)
 end
 
+local reindex
+
 -- A partial index holds only the opened files of a folder without a vault
--- marker: such a folder is never scanned.
+-- marker: such a folder is never scanned. If a marker or flavor change appears
+-- later in the same session, upgrade/rebuild the cached index in place.
 local function index_for(root, flavor, partial)
   local entry = indexes[root]
   if not entry then
     local ix = notes("index").new(root, flavor)
     ix.partial = partial
-    entry = { ix = ix, waiters = {} }
+    entry = { ix = ix, detected_flavor = flavor, waiters = {} }
     indexes[root] = entry
     if not partial then
       build(entry)
     end
+    return entry
+  end
+  local upgrade_partial = entry.ix.partial and not partial
+  local change_flavor = not partial and flavor and entry.detected_flavor ~= flavor
+  if upgrade_partial or change_flavor then
+    entry.ix.partial = false
+    entry.ix.flavor = flavor
+    entry.detected_flavor = flavor
+    local profile = notes("flavor").get(flavor)
+    for buf, other in pairs(buffers) do
+      if other.root == root then
+        if api.nvim_buf_is_valid(buf) then
+          other.flavor = flavor
+          notes("render").attach(buf, profile)
+          if other.rel and (other.ix.dirty[other.rel] or vim.bo[buf].modified) then
+            reindex(buf)
+          end
+        else
+          buffers[buf], scheduled[buf] = nil, nil
+        end
+      end
+    end
+    build(entry)
   end
   return entry
 end
@@ -84,10 +110,17 @@ local function locate(path)
   local found = vault.root_for(path)
   local configured = vault.configured().vault
   local root, flavor, partial
-  if found then
+  if found and found.flavor == "obsidian" then
+    -- An .obsidian vault always wins, even when above or inside a configured folder.
     root, flavor = found.root, found.flavor
   elseif configured and under(configured, path) then
-    root, flavor = configured, "obsidian"
+    -- A nested repo marker (.git/.jj/.github) must not split the configured vault;
+    -- use the configured root's own flavor so every note agrees on one flavor.
+    local cfg_found = vault.root_for(configured .. "/note.md")
+    root = configured
+    flavor = cfg_found and cfg_found.root == configured and cfg_found.flavor or "obsidian"
+  elseif found then
+    root, flavor = found.root, found.flavor
   else
     root, flavor, partial = vim.fs.dirname(path), "gfm", true
   end
@@ -98,7 +131,7 @@ end
 
 -- The index follows the buffer, so that headings and blocks which are typed but
 -- not yet saved resolve.
-local function reindex(buf)
+reindex = function(buf)
   local state = buffers[buf]
   if not (state and state.rel and api.nvim_buf_is_loaded(buf)) then
     return
@@ -109,7 +142,7 @@ local function reindex(buf)
   if api.nvim_buf_get_offset(buf, api.nvim_buf_line_count(buf)) > notes("index").MAX_BYTES then
     return
   end
-  local lines = api.nvim_buf_get_lines(buf, 0, -1, false)
+  local lines = notes("text").strip_cr(api.nvim_buf_get_lines(buf, 0, -1, false))
   state.ix:set(state.rel, lines, { dirty = vim.bo[buf].modified })
 end
 
@@ -158,6 +191,8 @@ local function open_url(target)
   end
 end
 
+local GX_KINDS = { wiki = true, embed = true, link = true, image = true, url = true }
+
 -- `gx` in notes and note hover windows: only web and mail addresses leave the
 -- editor, after a prompt. Neovim's own `gx` would hand any file name to the
 -- system.
@@ -166,17 +201,13 @@ local function open_link()
   local state = buffers[buf]
   local src = vim.w[0].lsp_floating_bufnr
   local hover_state = not state and src and buffers[src] or nil
-  local col = api.nvim_win_get_cursor(0)[2]
+  local cursor = api.nvim_win_get_cursor(0)
+  local row, col = cursor[1] - 1, cursor[2]
   local inline = notes("inline")
   local profile = notes("flavor").get((state or hover_state) and (state or hover_state).flavor)
-  local found
-  -- Spans are sorted by start, so the last hit is the innermost one.
-  for _, span in ipairs(inline.scan(api.nvim_get_current_line(), profile)) do
-    local is_link = span.kind == "wiki" or span.kind == "embed" or span.kind == "link"
-    if (is_link or span.kind == "image" or span.kind == "url") and col >= span.s and col < span.e then
-      found = span
-    end
-  end
+  local lines = notes("text").strip_cr(api.nvim_buf_get_lines(buf, 0, -1, false))
+  local block_line = notes("parse").lines(lines, profile)[row + 1]
+  local found = lines[row + 1] and inline.link_at(lines[row + 1], block_line, col, profile, GX_KINDS) or nil
   if not found then
     return notify("no link under the cursor")
   end
@@ -487,8 +518,16 @@ function M.setup()
       M.attach(buf)
     end
   end)
-  on("BufUnload", nil, forget_unsaved)
+  on("BufUnload", nil, function(buf)
+    if package.loaded["rustim.notes.lsp"] then
+      notes("lsp").forget(buf)
+    end
+    forget_unsaved(buf)
+  end)
   on("BufWipeout", nil, function(buf)
+    if package.loaded["rustim.notes.lsp"] then
+      notes("lsp").forget(buf)
+    end
     buffers[buf], scheduled[buf] = nil, nil
   end)
   -- Files may have changed outside the editor.

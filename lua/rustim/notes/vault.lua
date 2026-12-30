@@ -2,10 +2,13 @@
 local flavor = require("rustim.notes.flavor")
 local fsops = require("config.fsops")
 local platform = require("config.platform")
+local roots = require("rustim.notes.roots")
 local text = require("rustim.notes.text")
 
 local uv = vim.uv
 local M = {}
+
+local is_clean_posix, canon_real, real_root_of = roots.is_clean_posix, roots.canon, roots.real
 
 local REMOTE_URI_PATTERN = "^%a[%w+.-]+://"
 local DIR_MODE = tonumber("755", 8)
@@ -14,32 +17,6 @@ local EXCLUDED_DIRS = { ".git", ".jj", ".obsidian", ".trash", "node_modules", "t
 local EXCLUDED_DIR_SET = {}
 for _, name in ipairs(EXCLUDED_DIRS) do
   EXCLUDED_DIR_SET[name] = true
-end
-
--- An absolute POSIX path with no doubled or trailing slash and no name starting
--- with a dot. Both normalizers below would return it unchanged, and they run
--- several times per file while indexing.
-local function is_clean_posix(p)
-  if platform.is_win or p:sub(1, 1) ~= "/" then
-    return false
-  end
-  return p == "/" or (p:sub(-1) ~= "/" and not p:find("//", 1, true) and not p:find("/.", 1, true))
-end
-
-local function canon_real(p)
-  if p == nil or p == "" then return nil end
-  if is_clean_posix(p) then
-    return p
-  end
-  -- platform.canon delegates to vim.fs.normalize, which expands leading ~ even with expand_env = false.
-  if p:sub(1, 1) ~= "~" then
-    p = vim.fs.normalize(p, { win = platform.is_win, expand_env = false })
-  elseif platform.is_win then
-    p = p:gsub("\\", "/")
-  end
-  if platform.is_win then p = p:lower() end
-  if #p > 1 and not p:match("^%a:/$") then p = p:gsub("/+$", "") end
-  return p
 end
 
 local function is_abs(p)
@@ -91,11 +68,6 @@ local function under(path, root)
   if path == root then return true end
   local prefix = root:sub(-1) == "/" and root or (root .. "/")
   return vim.startswith(path, prefix)
-end
-
-local function real_root_of(root)
-  if type(root) ~= "string" or root == "" or root:find("%z") then return nil end
-  return canon_real(uv.fs_realpath(root))
 end
 
 --- Resolve `abs_path` to its realpath, or to the realpath of its nearest existing
@@ -266,6 +238,29 @@ function M.local_path(buf)
   return resolved
 end
 
+--- Show the file at `path` in the current window. `:buffer` is used because only
+--- a command makes Neovim handle a swap file left by another editor; `bufload`
+--- and the API do not. False if the file was not opened.
+---@param path string
+---@return boolean
+function M.show(path)
+  -- bufadd avoids ex command-line expansion of %, #, and backticks in note paths.
+  local buf = vim.fn.bufadd(path)
+  vim.bo[buf].buflisted = true
+  local ok, err = pcall(vim.cmd.buffer, { count = buf })
+  if vim.api.nvim_get_current_buf() == buf and vim.api.nvim_buf_is_loaded(buf) then
+    return true
+  end
+  if not vim.api.nvim_buf_is_loaded(buf) then
+    vim.bo[buf].buflisted = false
+  end
+  -- Choosing "abort" at the swap file question is not an error to report.
+  if not ok and not tostring(err):find("Keyboard interrupt", 1, true) then
+    vim.notify("notes: cannot open " .. path .. ": " .. tostring(err), vim.log.levels.ERROR)
+  end
+  return false
+end
+
 --- Return the realpath root and detected flavor for `path`, or nil without a marker.
 ---@param path string|nil
 ---@return { root: string, flavor: string }|nil
@@ -369,21 +364,7 @@ function M.excluded(rel)
   return false
 end
 
---- True if nothing below `root` may be indexed: `/`, `$HOME` or any folder
---- above it, or a root that does not resolve.
----@param root string
----@return boolean
-function M.excluded_root(root)
-  local real_root = real_root_of(root)
-  if not real_root or platform.is_fs_root(real_root) then return true end
-  for _, candidate in ipairs({ vim.env.HOME, uv.os_homedir() }) do
-    if candidate and candidate ~= "" then
-      local h = canon_real(uv.fs_realpath(candidate) or candidate)
-      if h and under(h, real_root) then return true end
-    end
-  end
-  return false
-end
+M.excluded_root = roots.excluded
 
 local function split_and_sort(rels)
   local md, other = {}, {}
@@ -488,7 +469,7 @@ function M.list(root, cb)
 
   local ok = pcall(vim.system, rg_argv(), { cwd = real_root, text = false }, function(res)
     -- rg exits 1 when no files match; any other non-zero exit indicates a partial listing.
-    local partial = res.code ~= 0 and res.code ~= 1
+    local partial = (res.code ~= 0 and res.code ~= 1) or (res.signal ~= nil and res.signal ~= 0)
     local md, other = split_and_sort(split_nul(res.stdout))
     vim.schedule(function()
       cb(md, other, partial)
@@ -554,7 +535,8 @@ function M.obsidian_settings(root)
 end
 
 --- Read notes configuration from `vim.g.rustim_notes` and `RUSTIM_NOTES_VAULT`.
----@return { enabled: boolean, vault: string|nil }
+--- A vault setting that cannot be used is reported in `invalid` and `reason`.
+---@return { enabled: boolean, vault: string|nil, invalid?: string, reason?: string }
 function M.configured()
   local raw = vim.g.rustim_notes
   if raw == false then
@@ -564,19 +546,32 @@ function M.configured()
   local env_vault = vim.env.RUSTIM_NOTES_VAULT
   -- An explicitly set env override wins even when it points to a missing folder.
   local candidate = (env_vault ~= nil and env_vault ~= "") and env_vault or cfg.vault
-  local vault = nil
-  if type(candidate) == "string" and candidate ~= "" then
+  if candidate == nil or candidate == "" then
+    return { enabled = true }
+  end
+
+  local vault, reason
+  if type(candidate) ~= "string" then
+    reason = "not a path"
+  else
     -- Not `vim.fn.expand`, which hands a backtick string to the shell.
     local expanded = vim.fs.normalize(candidate)
-    if expanded ~= "" and not expanded:find("[%z\n]") and vim.fn.isdirectory(expanded) == 1 then
+    if expanded == "" or expanded:find("[%z\n]") or vim.fn.isdirectory(expanded) ~= 1 then
+      reason = "not an existing folder"
+    else
       vault = real_root_of(expanded)
-      -- Dropped here so that no caller has to remember to check the setting.
-      if vault and M.excluded_root(vault) then
-        vault = nil
+      if not vault then
+        reason = "cannot be resolved"
+      elseif M.excluded_root(vault) then
+        -- Dropped here so that no caller has to remember to check the setting.
+        vault, reason = nil, "this folder is never used as a vault"
       end
     end
   end
-  return { enabled = true, vault = vault }
+  if vault then
+    return { enabled = true, vault = vault }
+  end
+  return { enabled = true, invalid = tostring(candidate), reason = reason }
 end
 
 return M

@@ -45,29 +45,44 @@ local function rel_of(root, buf)
   end
 end
 
--- Links can nest, as an image inside a link does; the innermost one is meant.
-local function link_at(doc, row, col)
-  local found
-  for _, span in ipairs(doc.links) do
-    if span.line == row and col >= span.s and col < span.e and (not found or span.e - span.s < found.e - found.s) then
-      found = span
-    end
-  end
-  return found
+-- Cache parsed buffer lines and documents keyed by `(buf, changedtick, flavor)`.
+local buf_cache = {}
+
+--- Drop cached parse state for `buf` when it unloads or is wiped out.
+---@param buf integer
+function M.forget(buf)
+  buf_cache[buf] = nil
 end
 
--- Bare URLs are not part of a document, which keeps only what can lead to a file.
-local function url_at(lines, profile, row, col)
-  local l = parse.lines(lines, profile)[row + 1]
-  if not l or l.ctx ~= "text" or col >= (l.hidden_from or math.huge) then
-    return nil
+local function buf_lines_and_parsed(buf, profile)
+  local tick = vim.api.nvim_buf_get_changedtick(buf)
+  local entry = buf_cache[buf]
+  if entry and entry.tick == tick and entry.profile == profile then
+    return entry
   end
-  for _, span in ipairs(inline.scan(lines[row + 1], profile)) do
-    if span.kind == "url" and col >= span.s and col < span.e then
-      return span.target
-    end
-  end
+  local lines = require("rustim.notes.text").strip_cr(vim.api.nvim_buf_get_lines(buf, 0, -1, false))
+  entry = { tick = tick, profile = profile, lines = lines }
+  buf_cache[buf] = entry
+  return entry
 end
+
+local function buf_block_lines(buf, profile)
+  local entry = buf_lines_and_parsed(buf, profile)
+  if not entry.block_lines then
+    entry.block_lines = parse.lines(entry.lines, profile)
+  end
+  return entry.lines, entry.block_lines
+end
+
+local function buf_document(buf, profile)
+  local entry = buf_lines_and_parsed(buf, profile)
+  if not entry.doc then
+    entry.doc = parse.document(entry.lines, profile)
+  end
+  return entry.lines, entry.doc
+end
+
+local ALL_LINK_KINDS = { wiki = true, embed = true, link = true, image = true, url = true }
 
 -- What the request points at: the buffer, and where the link under the cursor
 -- leads or else which address is there.
@@ -76,13 +91,17 @@ local function at_cursor(ix, params)
   if not buf then
     return nil
   end
-  local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
   local profile = flavor.get(ix.flavor)
   local row, col = params.position.line, params.position.character
-  local span = link_at(parse.document(lines, profile), row, col)
+  local lines, block_lines = buf_block_lines(buf, profile)
+  local line = lines[row + 1]
+  local span = line and inline.link_at(line, block_lines[row + 1], col, profile, ALL_LINK_KINDS) or nil
   local at = { buf = buf }
   if not span then
-    at.url = url_at(lines, profile, row, col)
+    return at
+  end
+  if span.kind == "url" then
+    at.url = span.target
     return at
   end
   at.hit = resolve.link(ix, rel_of(ix.root, buf), span)
@@ -117,7 +136,8 @@ end
 
 -- Each heading spans up to the next one of its own or a higher rank, and holds
 -- the headings in between.
-local function symbols(lines, profile)
+local function symbols(buf, profile)
+  local lines, doc = buf_document(buf, profile)
   local roots, open = {}, {}
 
   local function close(level, last)
@@ -127,7 +147,7 @@ local function symbols(lines, profile)
     end
   end
 
-  for _, heading in ipairs(parse.document(lines, profile).headings) do
+  for _, heading in ipairs(doc.headings) do
     close(heading.level, heading.line - 1)
     local start = { line = heading.line, character = 0 }
     local symbol = {
@@ -149,14 +169,14 @@ end
 -- Hints for the links that lead nowhere or to more than one file. Also returns
 -- the former with their spans, for which a note could be created.
 local function diagnostics(ix, buf)
-  local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
   local from = rel_of(ix.root, buf)
   local out, broken = {}, {}
   -- Without a place in the vault, relative links cannot be judged.
   if not from then
     return out, broken
   end
-  for _, span in ipairs(parse.document(lines, flavor.get(ix.flavor)).links) do
+  local _, doc = buf_document(buf, flavor.get(ix.flavor))
+  for _, span in ipairs(doc.links) do
     local hit = resolve.link(ix, from, span)
     local address = (span.kind == "link" or span.kind == "image") and inline.has_scheme(span.target)
     local message
@@ -263,12 +283,10 @@ handlers["textDocument/completion"] = function(ix, params)
     return {}
   end
   local row, col = params.position.line, params.position.character
-  -- The whole buffer, because frontmatter only counts once its closing line is
-  -- seen.
-  local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+  local lines, block_lines = buf_block_lines(buf, flavor.get(ix.flavor))
   -- `complete.items` sees one line, which cannot tell that it is inside a block.
   -- Frontmatter stays in: its properties hold links and tags.
-  local block = parse.lines(lines, flavor.get(ix.flavor))[row + 1]
+  local block = block_lines[row + 1]
   -- A request can name a line that the buffer no longer has.
   if not block or (block.ctx ~= "text" and block.ctx ~= "front") then
     return {}
@@ -357,7 +375,7 @@ handlers["textDocument/documentSymbol"] = function(ix, params)
     return nil
   end
   -- Headings need no index, only the flavor if there is one.
-  return symbols(vim.api.nvim_buf_get_lines(buf, 0, -1, false), flavor.get(ix and ix.flavor))
+  return symbols(buf, flavor.get(ix and ix.flavor))
 end
 
 handlers["textDocument/references"] = function(ix, params)
@@ -433,7 +451,8 @@ local function server(ix)
           if ix.partial then
             return
           end
-          -- Nothing announces that the index is done, so look again later.
+          -- `init.lua` calls `republish()` when a build finishes; keep this fallback
+          -- for direct callers of `lsp.start` that do not announce readiness.
           if not ix.ready then
             return publish_after(uri, DIAGNOSTIC_DELAY_MS)
           end

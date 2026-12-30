@@ -181,8 +181,19 @@ local function map_drop(map, key, rel)
   end
 end
 
+-- `unindexed` counts what a rename would leave untouched without knowing its
+-- content: files that could not be read and symlinks that lead out of the vault.
+local function set_unreadable(ix, rel, unreadable)
+  if (ix.unreadable[rel] or false) == unreadable then
+    return
+  end
+  ix.unreadable[rel] = unreadable or nil
+  ix.unindexed = ix.unindexed + (unreadable and 1 or -1)
+end
+
 -- Forgets everything the maps know about `rel`, but keeps its disk state.
 local function unmap(ix, rel)
+  set_unreadable(ix, rel, false)
   local doc = ix.docs[rel]
   local was_other = ix.other[rel]
   if doc then
@@ -322,7 +333,8 @@ local function reload_file(ix, rel, root_checked)
   else
     local lines = text.read(path, M.MAX_BYTES)
     if not lines then
-      return ix:remove(rel)
+      ix:remove(rel)
+      return set_unreadable(ix, rel, true)
     end
     ix:set(rel, lines)
   end
@@ -363,9 +375,60 @@ local function index_file(ix, rel, root_checked)
   end
 end
 
+-- The listing reports no symlinks, so whatever is reachable only through one is
+-- invisible to it. The returned function walks the folders until `deadline` and
+-- gives the number of notes and folders behind such links once it is done. A
+-- folder that cannot be opened counts too.
+local function link_scan(root)
+  local dirs, dir, handle, count = { "" }, nil, nil, 0
+
+  local function refused(rel)
+    local target = uv.fs_realpath(root .. "/" .. rel)
+    local st = target and uv.fs_stat(target)
+    if not st then
+      return false
+    end
+    if st.type == "directory" then
+      return not vault.excluded(rel .. "/") and not vault.inside(root, rel)
+    end
+    return is_note(rel) and not vault.inside(root, rel)
+  end
+
+  return function(deadline)
+    repeat
+      if handle then
+        local name, kind = uv.fs_scandir_next(handle)
+        if not name then
+          handle = nil
+        else
+          local rel = dir .. name
+          if not kind or kind == "unknown" then
+            local st = uv.fs_lstat(root .. "/" .. rel)
+            kind = st and st.type
+          end
+          if kind == "directory" and not vault.excluded(rel .. "/") then
+            dirs[#dirs + 1] = rel .. "/"
+          elseif kind == "link" and refused(rel) then
+            count = count + 1
+          end
+        end
+      else
+        dir = table.remove(dirs)
+        if not dir then
+          return count
+        end
+        handle = uv.fs_scandir(root .. "/" .. dir)
+        if not handle then
+          count = count + 1
+        end
+      end
+    until uv.hrtime() >= deadline
+  end
+end
+
 -- Lists the vault, asks `plan` which files to work on and passes them to `visit`
 -- in slices. A job that is still running is cancelled first.
-local function run(ix, callbacks, plan, visit)
+local function run(ix, callbacks, full, plan, visit)
   ix:close()
   -- A pending listing or an already queued callback cannot be withdrawn, so each
   -- of them checks that its job is still the current one.
@@ -379,6 +442,8 @@ local function run(ix, callbacks, plan, visit)
     -- Root exclusion cannot vary across files of one listing; check it once per pass.
     local root_ok = not vault.excluded_root(ix.root)
     local rels = root_ok and plan(md, other, partial) or {}
+    local scan = root_ok and link_scan(ix.root)
+    local links
     local i = 1
     job.timer = assert(uv.new_timer())
 
@@ -392,35 +457,30 @@ local function run(ix, callbacks, plan, visit)
         visit(rels[i], root_ok)
         i = i + 1
       end
-      if i <= #rels then
+      if i > #rels and scan then
+        links = scan(deadline)
+        if links then
+          ix.unindexed = ix.unindexed - ix.links + links
+          ix.links = links
+          scan = nil
+        end
+      end
+      if i <= #rels or scan then
         -- Zero delay returns control to the loop so input and other timers run
         -- first, without sleeping between slices.
         job.timer:start(0, 0, step)
       else
         ix:close()
         ix.ready = true
+        if full then
+          ix.rebuild = false
+        end
         for _, cb in ipairs(job.callbacks) do
           cb(ix)
         end
       end
     end)
     job.timer:start(0, 0, step)
-  end)
-end
-
---- Index every file of the vault without blocking the editor, then call `cb(ix)`.
---- A build or refresh that is still running is cancelled first.
----@param cb fun(ix: table)
-function Index:build(cb)
-  run(self, { cb }, function(md, other)
-    local rels, over = capped(md, other)
-    set_overflow(self, #over)
-    return rels
-  end, function(rel, root_ok)
-    -- Unsaved buffer text wins over the disk.
-    if not self.dirty[rel] then
-      index_file(self, rel, root_ok)
-    end
   end)
 end
 
@@ -437,44 +497,69 @@ local function unchanged(ix, rel)
     and st.mtime.nsec == old.mtime.nsec
 end
 
---- List the vault again and bring the index up to date without re-reading
---- unchanged files or touching unsaved text, then call `cb(ix)`. A build or
---- refresh that is still running is taken over, and its callback fires too.
----@param cb fun(ix: table)
-function Index:refresh(cb)
-  local callbacks = vim.list_extend({}, self.job and self.job.callbacks or {})
-  callbacks[#callbacks + 1] = cb
+-- Brings the index in line with a new listing. A `full` pass reads every file
+-- again, the other one only those whose size or mtime changed.
+local function sync(ix, callbacks, full)
   -- Only what was known before the listing started can be called gone: a file
   -- saved while it runs may be missing from it.
-  local known = vim.tbl_extend("force", {}, self.docs, self.other, self.oversized)
+  local known = vim.tbl_extend("force", {}, ix.docs, ix.other, ix.oversized, ix.unreadable)
   local gone = {}
 
-  run(self, callbacks, function(md, other, partial)
+  run(ix, callbacks, full, function(md, other, partial)
     local rels, over = capped(md, other)
-    if partial then
-      -- What was not listed may still exist, so nothing is forgotten.
-      set_overflow(self, math.max(self.overflow, #over))
+    ix.partial_listing = partial and true or false
+    if partial and not full then
+      set_overflow(ix, math.max(ix.overflow, #over))
     else
-      set_overflow(self, #over)
-      for _, rel in ipairs(rels) do
-        known[rel] = nil
-      end
-      for rel in pairs(known) do
+      set_overflow(ix, #over)
+    end
+    for _, rel in ipairs(rels) do
+      known[rel] = nil
+    end
+    for rel in pairs(known) do
+      -- After a partial listing, what was not listed may still exist, so nothing
+      -- is forgotten unseen. A full pass still has to look at it on disk.
+      if not partial then
         gone[rel] = true
+        rels[#rels + 1] = rel
+      elseif full then
         rels[#rels + 1] = rel
       end
     end
     return rels
   end, function(rel, root_ok)
-    if self.dirty[rel] then
+    -- Unsaved buffer text wins over the disk.
+    if ix.dirty[rel] then
       return
     end
     if gone[rel] then
-      self:remove(rel)
-    elseif not unchanged(self, rel) then
-      index_file(self, rel, root_ok)
+      ix:remove(rel)
+    elseif full or not unchanged(ix, rel) then
+      index_file(ix, rel, root_ok)
     end
   end)
+end
+
+--- Index every file of the vault without blocking the editor, then call `cb(ix)`.
+--- Files that are gone are dropped. A build or refresh that is still running is
+--- cancelled first.
+---@param cb fun(ix: table)
+function Index:build(cb)
+  -- Stays set until a full pass ends, so that nothing can cut it short.
+  self.rebuild = true
+  sync(self, { cb }, true)
+end
+
+--- List the vault again and bring the index up to date without re-reading
+--- unchanged files or touching unsaved text, then call `cb(ix)`. A build or
+--- refresh that is still running is taken over, and its callback fires too.
+--- While a build is unfinished, every file is read again, because size and mtime
+--- say nothing about whether it was parsed under the current flavor.
+---@param cb fun(ix: table)
+function Index:refresh(cb)
+  local callbacks = vim.list_extend({}, self.job and self.job.callbacks or {})
+  callbacks[#callbacks + 1] = cb
+  sync(self, callbacks, self.rebuild)
 end
 
 --- Stop a running build or refresh; its callbacks never fire.
@@ -506,6 +591,11 @@ function M.new(root, flavor_name)
     long_lines = {},
     skipped = 0,
     overflow = 0,
+    partial_listing = false,
+    unindexed = 0,
+    unreadable = {},
+    links = 0,
+    rebuild = false,
     ready = false,
   }, Index)
 end

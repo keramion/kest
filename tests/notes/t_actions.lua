@@ -331,6 +331,22 @@ T.test("open_url refuses Unicode bidirectional controls", function()
   end)
 end)
 
+T.test("open_url refuses U+061C, U+2028, U+2029, and U+FEFF", function()
+  local actions = require("rustim.notes.actions")
+  for _, item in ipairs({
+    { "U+061C", "\216\156" },
+    { "U+2028", "\226\128\168" },
+    { "U+2029", "\226\128\169" },
+    { "U+FEFF", "\239\187\191" },
+  }) do
+    with_ui_stubs("y", function(state)
+      local ok = actions.open_url("https://example.com/" .. item[2] .. "evil")
+      T.eq(ok, false, item[1])
+      T.eq(#state.opened, 0, item[1])
+    end)
+  end
+end)
+
 -- The flavor chosen for a buffer can differ from the one its folder implies.
 T.test("toggle_task uses the given profile", function()
   local actions = require("rustim.notes.actions")

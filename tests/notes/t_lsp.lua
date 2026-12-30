@@ -606,3 +606,35 @@ T.test("starting for another root detaches the earlier rustim_notes client", fun
   vim.api.nvim_buf_delete(buf, { force = true })
   assert(ok, err)
 end)
+
+T.test("completion and documentSymbol reuse cached parse for unchanged changedtick", function()
+  local parse = require("rustim.notes.parse")
+  local root = T.vault({ [".obsidian/app.json"] = "{}", ["a.md"] = "# Title\n\n[[\n" })
+  local ix = build(root, "obsidian")
+  local buf = open(root .. "/a.md")
+  local client = attach(buf, ix, root)
+  local orig_lines, orig_doc = parse.lines, parse.document
+  local line_calls, doc_calls = 0, 0
+  parse.lines = function(...)
+    line_calls = line_calls + 1
+    return orig_lines(...)
+  end
+  parse.document = function(...)
+    doc_calls = doc_calls + 1
+    return orig_doc(...)
+  end
+  local ok, err = pcall(function()
+    request(client, buf, "textDocument/completion", 2, 2)
+    request(client, buf, "textDocument/completion", 2, 2)
+    T.eq(line_calls, 1)
+    request(client, buf, "textDocument/documentSymbol", 0, 0)
+    request(client, buf, "textDocument/documentSymbol", 0, 0)
+    T.eq(doc_calls, 1)
+  end)
+  parse.lines, parse.document = orig_lines, orig_doc
+  if not client:is_stopped() then
+    stop(client)
+  end
+  vim.api.nvim_buf_delete(buf, { force = true })
+  assert(ok, err)
+end)

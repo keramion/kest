@@ -551,10 +551,39 @@ local function link_tail(line, open, opaque, ctx)
   return dest, after, ctx
 end
 
-local function split_destination(dest)
+local function unescape_dest(dest)
   if dest:find("\\", 1, true) then
-    dest = dest:gsub("\\(%p)", "%1")
+    return (dest:gsub("\\(%p)", "%1"))
   end
+  return dest
+end
+
+M.unescape_dest = unescape_dest
+
+--- Split a raw Markdown destination into `(target_end, anchor_start)` 1-based byte
+--- positions (matching `split_destination`: escaped `\#` acts as the `#` separator).
+--- When there is no `#`, returns `(#raw_dest + 1, nil)`.
+---@param raw_dest string
+---@return integer target_end, integer|nil anchor_start
+function M.raw_dest_split(raw_dest)
+  local j = 1
+  while j <= #raw_dest do
+    if raw_dest:find("^\\%p", j) then
+      if raw_dest:sub(j + 1, j + 1) == "#" then
+        return j, j + 2
+      end
+      j = j + 2
+    elseif raw_dest:sub(j, j) == "#" then
+      return j, j + 1
+    else
+      j = j + 1
+    end
+  end
+  return #raw_dest + 1, nil
+end
+
+local function split_destination(dest)
+  dest = unescape_dest(dest)
   local hash = dest:find("#", 1, true)
   -- In a URL the fragment is part of the address, not a heading of a note.
   if not hash or M.has_scheme(dest) then
@@ -648,20 +677,64 @@ local function trim_url(url)
   return url:sub(1, length)
 end
 
+local function scan_url_at(line, at, s, scheme, opaque, taken, spans)
+  local url = line:match('^[^%s%c<>"`]+', at)
+  local angle = s > 0
+    and line:byte(s) == 60 -- "<"
+    and line:byte(at + #url) == 62 -- ">"
+    and not M.is_escaped(line, s - 1)
+  if not angle then
+    url = trim_url(url)
+    -- `=` is common in URLs, so it is dropped only where it closes a mark.
+    if s >= 2 and line:byte(s - 1) == 61 and line:byte(s) == 61 then
+      url = trim_url((url:gsub("==$", "")))
+    end
+  end
+  if #url > #scheme then
+    spans[#spans + 1] = {
+      kind = "url",
+      s = angle and s - 1 or s,
+      e = s + #url + (angle and 1 or 0),
+      inner_s = s,
+      inner_e = s + #url,
+      target = url,
+    }
+    return true
+  end
+  return false
+end
+
 -- `taken` holds the constructs a URL belongs to when it starts inside one.
 local function add_urls(line, opaque, taken, spans)
-  if not line:find("://", 1, true) then
+  local has_http = line:find("://", 1, true) ~= nil
+  local has_mailto = line:find(":", 1, true) ~= nil and line:find("[Mm][Aa][Ii][Ll][Tt][Oo]:") ~= nil
+  if not has_http and not has_mailto then
     return
   end
-  for at in line:gmatch("()[Hh][Tt][Tt][Pp]") do
-    local s = at - 1
-    -- A redirect or archive address holds a second one, which is not its own link.
-    local nested = spans[#spans] and s < spans[#spans].e
-    if not (nested or in_any(opaque, s) or in_any(taken, s)) then
-      local scheme = line:match("^%a+://", at)
+  local start_count = #spans
+  if has_http then
+    for at in line:gmatch("()[Hh][Tt][Tt][Pp]") do
+      local s = at - 1
+      -- A redirect or archive address holds a second one, which is not its own link.
+      local nested = spans[#spans] and s < spans[#spans].e
+      -- Check the preceding byte before matching the scheme so long runs of "http" stay linear.
       local word_before = s > 0 and line:sub(s, s):find("%w")
-      local web = scheme and (scheme:lower() == "http://" or scheme:lower() == "https://")
-      if web and not word_before then
+      if not (nested or word_before or in_any(opaque, s) or in_any(taken, s)) then
+        local scheme = line:match("^[Hh][Tt][Tt][Pp][Ss]?://", at)
+        if scheme then
+          scan_url_at(line, at, s, scheme, opaque, taken, spans)
+        end
+      end
+    end
+  end
+  if has_mailto then
+    local http_ranges = #spans > start_count and prepare_ranges(vim.list_slice(spans, start_count + 1)) or nil
+    for at in line:gmatch("()[Mm][Aa][Ii][Ll][Tt][Oo]:") do
+      local s = at - 1
+      local word_before = s > 0 and line:sub(s, s):find("%w")
+      local nested = http_ranges and in_any(http_ranges, s)
+      if not (nested or word_before or in_any(opaque, s) or in_any(taken, s)) then
+        local scheme = line:sub(at, at + 6)
         local url = line:match('^[^%s%c<>"`]+', at)
         local angle = s > 0
           and line:byte(s) == 60 -- "<"
@@ -669,12 +742,13 @@ local function add_urls(line, opaque, taken, spans)
           and not M.is_escaped(line, s - 1)
         if not angle then
           url = trim_url(url)
-          -- `=` is common in URLs, so it is dropped only where it closes a mark.
           if s >= 2 and line:byte(s - 1) == 61 and line:byte(s) == 61 then
             url = trim_url((url:gsub("==$", "")))
           end
         end
-        if #url > #scheme then
+        local body = url:sub(#scheme + 1)
+        local addr = body:match("^([^?]*)")
+        if addr and addr:find("^[^%s@]+@[^%s@]+$") then
           spans[#spans + 1] = {
             kind = "url",
             s = angle and s - 1 or s,
@@ -685,6 +759,9 @@ local function add_urls(line, opaque, taken, spans)
           }
         end
       end
+    end
+    if #spans > start_count + 1 then
+      table.sort(spans, by_start)
     end
   end
 end
@@ -1121,6 +1198,35 @@ local function parse_line(line, profile)
     table.sort(spans, by_start)
   end
   return spans
+end
+
+--- Narrowest inline span matching `kinds` at 0-based byte column `col`, respecting
+--- `block_line` context and `hidden_from`. Returns nil outside text blocks.
+---@param line string
+---@param block_line table|nil
+---@param col integer
+---@param profile table
+---@param kinds table<string, boolean>
+---@return table|nil
+function M.link_at(line, block_line, col, profile, kinds)
+  if not block_line or (block_line.ctx ~= "text" and block_line.ctx ~= "front") then
+    return nil
+  end
+  if block_line.hidden_from and col >= block_line.hidden_from then
+    return nil
+  end
+  local best
+  for _, span in ipairs(M.scan(line, profile)) do
+    if block_line.hidden_from and span.s >= block_line.hidden_from then
+      break
+    end
+    if kinds[span.kind] and col >= span.s and col < span.e then
+      if not best or (span.e - span.s) < (best.e - best.s) then
+        best = span
+      end
+    end
+  end
+  return best
 end
 
 --- Spans of `line`, sorted by `s`. Code spans and emphasis are part of every

@@ -595,3 +595,56 @@ T.test("which-key group Notes is registered only when rustim_notes is not false"
   vim.g.rustim_notes = old
   assert(ok, err)
 end)
+
+T.test("index_for upgrades partial index and flavor changes on reopen", function()
+  local root = uv.fs_realpath(T.vault({ ["a.md"] = "[[b]]\n", ["b.md"] = "# B\n" }))
+  with_setup(function()
+    local buf = open(root .. "/a.md")
+    T.eq(notes.state(buf).ix.partial, true)
+    vim.fn.mkdir(root .. "/.obsidian", "p")
+    vim.cmd("bwipeout!")
+    buf = open(root .. "/a.md")
+    local st = built(buf)
+    T.eq(st.ix.partial, false)
+    T.eq(st.flavor, "obsidian")
+    assert(st.ix.docs["b.md"], "vault should be indexed after upgrade")
+  end)
+end)
+
+T.test("gx ignores URLs inside fenced code blocks", function()
+  local root = uv.fs_realpath(T.vault({ [".git/HEAD"] = "", ["a.md"] = "```\nhttps://example.com\n```\n" }))
+  with_setup(function()
+    local buf = open(root .. "/a.md")
+    built(buf)
+    vim.api.nvim_win_set_cursor(0, { 2, 0 })
+    local prompted
+    local old_input = vim.ui.input
+    vim.ui.input = function(opts, cb)
+      prompted = opts.prompt
+      cb("n")
+    end
+    local ok, err = pcall(function()
+      vim.cmd("normal gx")
+    end)
+    vim.ui.input = old_input
+    assert(ok, err)
+    T.eq(prompted, nil)
+  end)
+end)
+
+T.test("configured vault is not split by nested repository marker", function()
+  local root = uv.fs_realpath(T.vault({ ["a.md"] = "[[n]]\n", ["sub/.git/HEAD"] = "", ["sub/n.md"] = "# N\n" }))
+  local old = vim.g.rustim_notes
+  local old_env = vim.env.RUSTIM_NOTES_VAULT
+  vim.env.RUSTIM_NOTES_VAULT = nil
+  vim.g.rustim_notes = { vault = root }
+  local ok, err = pcall(with_setup, function()
+    local buf = open(root .. "/sub/n.md")
+    local st = built(buf)
+    T.eq(st.root, root)
+    assert(st.ix.docs["a.md"], "outer note must stay in configured vault index")
+  end)
+  vim.g.rustim_notes = old
+  vim.env.RUSTIM_NOTES_VAULT = old_env
+  assert(ok, err)
+end)
