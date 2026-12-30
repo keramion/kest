@@ -34,6 +34,7 @@ local function with_clean_env(fn)
   local orig_env = vim.env.RUSTIM_NOTES_VAULT
   local orig_notify = vim.notify
   local orig_select = vim.ui.select
+  local orig_input = vim.ui.input
   local notes = {}
 
   vim.g.rustim_notes = nil
@@ -47,6 +48,7 @@ local function with_clean_env(fn)
   vim.env.RUSTIM_NOTES_VAULT = orig_env
   vim.notify = orig_notify
   vim.ui.select = orig_select
+  vim.ui.input = orig_input
   if not ok then
     error(err, 0)
   end
@@ -543,4 +545,139 @@ T.test("insert_template refuses a template that became a symlink after listing",
   assert(ok, err)
   T.eq(vim.api.nvim_buf_get_lines(buf, 0, -1, false), { "" })
   vim.api.nvim_buf_delete(buf, { force = true })
+end)
+
+local TEMPLATES_JSON = vim.json.encode({ folder = "tpl" })
+
+-- Answers the select, then each input in order: true accepts the default, a missing answer cancels.
+local function answer(choice, inputs)
+  local defaults = {}
+  vim.ui.select = function(_, _, cb) cb(choice) end
+  vim.ui.input = function(opts, cb)
+    defaults[#defaults + 1] = opts.default
+    local reply = inputs[#defaults]
+    if reply == true then reply = opts.default end
+    cb(reply)
+  end
+  return defaults
+end
+
+T.test("new_from_template uses target_folder and target_prefix from the template", function()
+  local daily = require("rustim.notes.daily")
+  with_clean_env(function(notes)
+    local root = T.vault({
+      [".obsidian/templates.json"] = TEMPLATES_JSON,
+      ["tpl/t.md"] = '---\ntarget_folder: Projects\ntarget_prefix: "Meeting "\ntags: [m]\n---\n# {{title}}\nOn {{date}}\n',
+    })
+    local defaults = answer("t.md", { true, "Meeting Kickoff" })
+    daily.new_from_template({ root = root })
+
+    local path = root .. "/Projects/Meeting Kickoff.md"
+    T.eq(#notes, 0, "no errors")
+    T.eq(defaults, { "Projects", "Meeting " })
+    T.eq(uv.fs_realpath(vim.api.nvim_buf_get_name(0)), path)
+    T.eq(text.read(path), { "---", "tags: [m]", "---", "# Meeting Kickoff", "On " .. expected_date(0) })
+  end)
+end)
+
+T.test("new_from_template lets the folder prompt override target_folder", function()
+  local daily = require("rustim.notes.daily")
+  with_clean_env(function(notes)
+    local source = "---\ntarget_folder: Projects\n---\n# {{title}}\n"
+    local root = T.vault({
+      [".obsidian/templates.json"] = TEMPLATES_JSON,
+      ["tpl/t.md"] = source,
+    })
+    answer("t.md", { "Archive/2026", "Note" })
+    daily.new_from_template({ root = root })
+    T.eq(#notes, 0)
+    T.eq(list_all(root), { ".obsidian/templates.json", "Archive/2026/Note.md", "tpl/t.md" })
+    T.eq(read_raw(root .. "/tpl/t.md"), source, "template unchanged")
+  end)
+end)
+
+T.test("new_from_template falls back to app.json, then to the current note's folder", function()
+  local daily = require("rustim.notes.daily")
+  local app_folder = vim.json.encode({ newFileLocation = "folder", newFileFolderPath = "Inbox" })
+  local app_root = vim.json.encode({ newFileLocation = "root" })
+  for _, case in ipairs({
+    { app = app_folder, folder = "Inbox", rel = "Inbox/Note.md" },
+    { app = app_root, folder = "", rel = "Note.md" },
+    { app = "{}", folder = "Area/Sub", rel = "Area/Sub/Note.md" },
+  }) do
+    with_clean_env(function(notes)
+      local root = T.vault({
+        [".obsidian/templates.json"] = TEMPLATES_JSON,
+        [".obsidian/app.json"] = case.app,
+        ["tpl/t.md"] = "# {{title}}\n",
+        ["Area/Sub/current.md"] = "x\n",
+      })
+      local defaults = answer("t.md", { true, "Note" })
+      daily.new_from_template({ root = root, path = root .. "/Area/Sub/current.md" })
+      T.eq(#notes, 0)
+      T.eq(defaults, { case.folder, "" })
+      T.eq(text.read(root .. "/" .. case.rel), { "# Note" })
+    end)
+  end
+end)
+
+T.test("new_from_template never overwrites an existing note", function()
+  local daily = require("rustim.notes.daily")
+  with_clean_env(function(notes)
+    local root = T.vault({
+      [".obsidian/templates.json"] = TEMPLATES_JSON,
+      ["tpl/t.md"] = "---\ntarget_folder: Projects\n---\nNEW\n",
+      ["Projects/Note.md"] = "KEEP\n",
+    })
+    answer("t.md", { true, "Note" })
+    daily.new_from_template({ root = root })
+    T.eq(#notes > 0, true, "notified")
+    T.eq(read_raw(root .. "/Projects/Note.md"), "KEEP\n")
+  end)
+end)
+
+T.test("new_from_template refuses folders that leave the vault or are hidden", function()
+  local daily = require("rustim.notes.daily")
+  for _, folder in ipairs({ "../escape", ".obsidian", "link_out", "link_obs" }) do
+    for _, via in ipairs({ "template", "prompt" }) do
+      with_clean_env(function(notes)
+        local label = folder .. " via " .. via
+        local outside = T.vault({})
+        local root = T.vault({
+          [".obsidian/templates.json"] = TEMPLATES_JSON,
+          ["tpl/t.md"] = "---\ntarget_folder: " .. (via == "template" and folder or "Safe") .. "\n---\nPWN\n",
+        })
+        symlink(outside, root .. "/link_out")
+        symlink(root .. "/.obsidian", root .. "/link_obs")
+        answer("t.md", { via == "template" and true or folder, "pwn" })
+        daily.new_from_template({ root = root })
+        T.eq(#notes > 0, true, "notified for " .. label)
+        T.eq(list_all(root), { ".obsidian/templates.json", "tpl/t.md" }, label)
+        T.eq(list_all(outside), {}, label)
+        T.eq(uv.fs_stat(vim.fs.dirname(root) .. "/escape"), nil, label)
+      end)
+    end
+  end
+end)
+
+T.test("new_from_template creates nothing when a prompt is cancelled", function()
+  local daily = require("rustim.notes.daily")
+  for _, case in ipairs({
+    { name = "select", choice = nil, inputs = {}, prompts = 0 },
+    { name = "folder", choice = "t.md", inputs = {}, prompts = 1 },
+    { name = "title", choice = "t.md", inputs = { true }, prompts = 2 },
+  }) do
+    with_clean_env(function(notes)
+      local root = T.vault({
+        [".obsidian/templates.json"] = TEMPLATES_JSON,
+        ["tpl/t.md"] = "---\ntarget_folder: New\n---\nx\n",
+      })
+      local defaults = answer(case.choice, case.inputs)
+      daily.new_from_template({ root = root })
+      T.eq(#defaults, case.prompts, case.name)
+      T.eq(#notes, 0, case.name)
+      T.eq(list_all(root), { ".obsidian/templates.json", "tpl/t.md" }, case.name)
+      T.eq(uv.fs_stat(root .. "/New"), nil, "no folder left after cancel at " .. case.name)
+    end)
+  end
 end)

@@ -376,6 +376,10 @@ local COMMANDS = {
     local _, ctx = current()
     notes("daily").insert_template(ctx)
   end,
+  new_template = function()
+    local _, ctx = current()
+    notes("daily").new_from_template(ctx)
+  end,
   checkbox = function()
     local buf = api.nvim_get_current_buf()
     local state = buffers[buf]
@@ -398,6 +402,7 @@ local COMMANDS = {
 local GLOBAL_KEYS = {
   { "o", "switcher", "Open note" },
   { "n", "new", "New note" },
+  { "N", "new_template", "New note from template" },
   { "d", "daily", "Daily note" },
   { "s", "search", "Search notes" },
 }

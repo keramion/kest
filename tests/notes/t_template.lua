@@ -158,3 +158,63 @@ T.test("unclosed braces in a template expand in linear time", function()
   T.eq(out, input)
   assert(seconds < 0.3, "took " .. seconds .. " s")
 end)
+
+T.test("extract_target reads folder and prefix and strips only target_* keys", function()
+  local cases = {
+    { "Projects/Work", "Meeting", "Projects/Work", "Meeting" },
+    { "'It''s/Work'", "'Meeting '", "It's/Work", "Meeting " },
+    { '"Projects/My Work"', '"Say \\"hi\\" "', "Projects/My Work", 'Say "hi" ' },
+  }
+  for _, case in ipairs(cases) do
+    local meta, cleaned = template.extract_target(table.concat({
+      "---",
+      "# keep this comment",
+      "tags: [a, b]",
+      "target_folder: " .. case[1],
+      "target_prefix: " .. case[2],
+      "target_other: dropped",
+      "status: open",
+      "---",
+      "# {{title}}",
+      "",
+    }, "\n"))
+    T.eq(meta, { folder = case[3], prefix = case[4] }, case[1])
+    T.eq(cleaned, "---\n# keep this comment\ntags: [a, b]\nstatus: open\n---\n# {{title}}\n", case[1])
+  end
+end)
+
+T.test("extract_target drops a frontmatter wrapper left without content", function()
+  local meta, cleaned = template.extract_target("---\ntarget_folder: Inbox\n\ntarget_prefix: Log\n  \n---\n# Body\n")
+  T.eq(meta, { folder = "Inbox", prefix = "Log" })
+  T.eq(cleaned, "# Body\n")
+
+  -- text.read strips the final LF, so the closing marker may end the text.
+  meta, cleaned = template.extract_target("---\ntarget_folder: Inbox\n---")
+  T.eq(meta, { folder = "Inbox" })
+  T.eq(cleaned, "")
+end)
+
+T.test("extract_target keeps CRLF line endings", function()
+  local meta, cleaned = template.extract_target(
+    "---\r\ntarget_folder: Inbox\r\ntags: [a]\r\ntarget_prefix: 'Log '\r\n---\r\n# Body\r\n")
+  T.eq(meta, { folder = "Inbox", prefix = "Log " })
+  T.eq(cleaned, "---\r\ntags: [a]\r\n---\r\n# Body\r\n")
+
+  meta, cleaned = template.extract_target("---\r\ntarget_folder: Inbox\r\n---\r\n# Body\r\n")
+  T.eq(meta, { folder = "Inbox" })
+  T.eq(cleaned, "# Body\r\n")
+end)
+
+T.test("extract_target leaves empty or missing frontmatter untouched", function()
+  for _, input in ipairs({
+    "",
+    "# Body\ntarget_folder: Inbox\n",
+    "# Body\n---\ntarget_folder: Inbox\n---\n",
+    "---\ntarget_folder: Inbox\nnever closed\n",
+    "---\n---\ntarget_folder: Inbox\n---\n",
+  }) do
+    local meta, cleaned = template.extract_target(input)
+    T.eq(meta, {}, input)
+    T.eq(cleaned, input)
+  end
+end)
