@@ -510,10 +510,10 @@ local function safe_obsidian_format(val)
   return val
 end
 
---- Read `.obsidian/daily-notes.json` and `.obsidian/templates.json` as plain data.
+--- Read `.obsidian/daily-notes.json`, `templates.json`, and `app.json` as plain data.
 --- Bad JSON, non-string values, and paths leaving the root are ignored.
 ---@param root string
----@return { daily: { folder?: string, format?: string, template?: string }, templates: { folder?: string } }
+---@return { daily: { folder?: string, format?: string, template?: string }, templates: { folder?: string }, new_file_folder?: string }
 function M.obsidian_settings(root)
   local out = { daily = {}, templates = {} }
   local real_root = real_root_of(root)
@@ -529,6 +529,19 @@ function M.obsidian_settings(root)
   local templates = read_obsidian_json(real_root, ".obsidian/templates.json")
   if templates then
     out.templates.folder = safe_obsidian_rel(real_root, templates.folder, false)
+  end
+
+  local app = read_obsidian_json(real_root, ".obsidian/app.json")
+  if app then
+    if app.newFileLocation == "root" then
+      out.new_file_folder = ""
+    elseif app.newFileLocation == "folder" then
+      if app.newFileFolderPath == "" or app.newFileFolderPath == "/" then
+        out.new_file_folder = ""
+      else
+        out.new_file_folder = safe_obsidian_rel(real_root, app.newFileFolderPath, false)
+      end
+    end
   end
 
   return out
