@@ -11,18 +11,10 @@ local vault = require("rustim.notes.vault")
 local uv = vim.uv
 local M = {}
 
-local DIR_MODE = tonumber("755", 8)
 local PERM_MASK = tonumber("777", 8)
-local READ_CHUNK = 65536
 local UTF8_BOM = "\239\187\191"
 local TMP_SUFFIX = ".rustim-tmp"
 local MAX_TMP_TRIES = 8
-
--- Non-blocking open prevents a FIFO swapped in after lstat from hanging the editor.
-local OPEN_READ_FLAGS = "r"
-if uv.constants and uv.constants.O_RDONLY and uv.constants.O_NONBLOCK then
-  OPEN_READ_FLAGS = bit.bor(uv.constants.O_RDONLY, uv.constants.O_NONBLOCK)
-end
 
 local function is_md(s)
   return s:sub(-3) == ".md"
@@ -35,12 +27,6 @@ end
 local function name_key(rel)
   local base = vim.fs.basename(rel)
   return text.fold(is_md(base) and base:sub(1, -4) or base)
-end
-
-local function percent_decode(s)
-  return (s:gsub("%%(%x%x)", function(hex)
-    return string.char(tonumber(hex, 16))
-  end))
 end
 
 local function list_replace(base, drop_rel, add_rel)
@@ -128,24 +114,6 @@ local function split_segs(rel)
     segs[#segs + 1] = seg
   end
   return segs
-end
-
-local function relative_path(from_rel, to_rel)
-  local from_dir = vim.fs.dirname(from_rel)
-  local from_segs = (from_dir and from_dir ~= ".") and split_segs(from_dir) or {}
-  local to_segs = split_segs(to_rel)
-  local i = 1
-  while i <= #from_segs and i <= #to_segs and from_segs[i] == to_segs[i] do
-    i = i + 1
-  end
-  local out = {}
-  for _ = i, #from_segs do
-    out[#out + 1] = ".."
-  end
-  for j = i, #to_segs do
-    out[#out + 1] = to_segs[j]
-  end
-  return table.concat(out, "/")
 end
 
 local function encode_md_target(target, has_angle, was_pct)
@@ -295,14 +263,14 @@ local function md_edit(line, span, effective_from_rel, to_rel)
   end
 
   local was_pct = raw_target:find("%%%x%x") ~= nil
-  local decoded = percent_decode(span.target)
+  local decoded = resolve.percent_decode(span.target)
   local had_md = is_md(text.fold(decoded))
   local dest_to = had_md and to_rel or strip_md(to_rel)
   local new_target
   if decoded:sub(1, 1) == "/" then
     new_target = "/" .. dest_to
   else
-    new_target = relative_path(effective_from_rel, dest_to)
+    new_target = vault.relative(effective_from_rel, dest_to)
     if decoded:sub(1, 2) == "./" and new_target:sub(1, 3) ~= "../" and new_target:sub(1, 1) ~= "/" then
       new_target = "./" .. new_target
     end
@@ -534,7 +502,7 @@ local function note_edits(ix, post_ix, move, rel, lines, doc, profile)
           end
         end
       elseif not inline.has_scheme(span.target) then
-        local decoded = percent_decode(span.target)
+        local decoded = resolve.percent_decode(span.target)
         local direct = resolve.md_path(rel, decoded) == before.rel
         local rewrite
         if to_moved then
@@ -803,11 +771,13 @@ local function plan_heading(ix, req)
               end
             end
           elseif span.kind == "link" or span.kind == "image" then
-            local decoded_target = percent_decode(span.target or "")
+            -- The note on disk may differ from the indexed one, so either part can fail to decode.
+            local decoded_target = resolve.percent_decode(span.target or "")
             local uses_slug = (not span.target or span.target == "")
-              or (resolve.md_path(rel, decoded_target) == clean_rel)
+              or (decoded_target and resolve.md_path(rel, decoded_target) == clean_rel)
             if uses_slug then
-              local new_slug = slug_map[text.fold(percent_decode(span.anchor))]
+              local anchor = resolve.percent_decode(span.anchor)
+              local new_slug = anchor and slug_map[text.fold(anchor)]
               if new_slug and new_slug ~= "" then
                 edit = md_anchor_edit(line, span, new_slug)
                 if not edit then
@@ -917,57 +887,6 @@ local function has_modified_buffer(real_path)
   return false
 end
 
-local function read_raw(path, max_bytes)
-  local st, serr = uv.fs_lstat(path)
-  if not st then
-    return nil, serr
-  end
-  if st.type ~= "file" then
-    return nil, "not a regular file"
-  end
-  if st.size > max_bytes then
-    return nil, "file exceeds maximum size"
-  end
-  local fd, oerr = uv.fs_open(path, OPEN_READ_FLAGS, 0)
-  if not fd then
-    return nil, oerr
-  end
-  -- Re-check the opened descriptor in case the path changed between lstat and open.
-  local fst, fserr = uv.fs_fstat(fd)
-  if not fst then
-    uv.fs_close(fd)
-    return nil, fserr
-  end
-  if fst.type ~= "file" then
-    uv.fs_close(fd)
-    return nil, "not a regular file"
-  end
-  if fst.size > max_bytes then
-    uv.fs_close(fd)
-    return nil, "file exceeds maximum size"
-  end
-  local chunks, total = {}, 0
-  while true do
-    local ask = math.min((max_bytes - total) + 1, READ_CHUNK)
-    local chunk, rerr = uv.fs_read(fd, ask, total)
-    if not chunk then
-      uv.fs_close(fd)
-      return nil, rerr
-    end
-    if #chunk == 0 then
-      break
-    end
-    total = total + #chunk
-    if total > max_bytes then
-      uv.fs_close(fd)
-      return nil, "file exceeds maximum size"
-    end
-    chunks[#chunks + 1] = chunk
-  end
-  uv.fs_close(fd)
-  return table.concat(chunks), fst.mode
-end
-
 -- Mirrors text.lines (drops leading UTF-8 BOM and one trailing CR per line) so
 -- 0-based edit coordinates patch raw bytes without altering BOM or line endings.
 local function line_ranges(raw)
@@ -1037,48 +956,8 @@ local function apply_file_edits(raw, raw_edits)
   return table.concat(chunks), nil
 end
 
-local function ensure_dirs(real_root, dir)
-  if dir == real_root then
-    return {}, nil
-  end
-  local prefix = real_root:sub(-1) == "/" and real_root or (real_root .. "/")
-  if not vim.startswith(dir, prefix) then
-    return nil, "path is outside vault"
-  end
-  local created = {}
-  local cur = real_root
-  for seg in dir:sub(#prefix + 1):gmatch("[^/]+") do
-    cur = (cur:sub(-1) == "/" and cur or (cur .. "/")) .. seg
-    -- Refuse symlinks swapped in between preflight and mkdir.
-    local lst = uv.fs_lstat(cur)
-    if not lst then
-      local ok, err, name = uv.fs_mkdir(cur, DIR_MODE)
-      if not ok then
-        if name ~= "EEXIST" then
-          for i = #created, 1, -1 do
-            uv.fs_rmdir(created[i])
-          end
-          return nil, err
-        end
-        lst = uv.fs_lstat(cur)
-        if not lst or lst.type ~= "directory" then
-          for i = #created, 1, -1 do
-            uv.fs_rmdir(created[i])
-          end
-          return nil, "parent path is not a directory"
-        end
-      else
-        created[#created + 1] = cur
-      end
-    elseif lst.type ~= "directory" then
-      return nil, "parent path is not a directory"
-    end
-  end
-  return created, nil
-end
-
 local function move_file(real_root, from_path, to_path)
-  local created_dirs, derr = ensure_dirs(real_root, vim.fs.dirname(to_path))
+  local created_dirs, derr = vault.ensure_dirs(real_root, vim.fs.dirname(to_path))
   if not created_dirs then
     return false, derr
   end
@@ -1178,7 +1057,7 @@ local function write_atomic(path, content, mode, original)
   end
   -- Re-check right before rename, so that neither a symlink swapped in nor text
   -- written by another program since the preflight read is ever replaced.
-  local current, read_err = read_raw(path, index.MAX_BYTES)
+  local current, read_err = text.read_raw(path, index.MAX_BYTES)
   if current ~= original then
     uv.fs_unlink(tmp_path)
     return false, current and "file changed since plan" or read_err
@@ -1348,7 +1227,7 @@ function M.apply(ix, plan)
         fail(rel, "buffer has unsaved changes")
       else
         checked_modified[path] = true
-        local raw, mode_or_err = read_raw(path, index.MAX_BYTES)
+        local raw, mode_or_err = text.read_raw(path, index.MAX_BYTES)
         local source = plan.sources and plan.sources[rel]
         if not raw then
           fail(rel, mode_or_err or "cannot read file")

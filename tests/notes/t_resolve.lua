@@ -23,6 +23,11 @@ local function mdimg(target, anchor)
   return { kind = "image", target = target, anchor = anchor }
 end
 
+T.test("percent_decode refuses NUL and leaves a malformed escape literal", function()
+  T.eq(resolve.percent_decode("a%20b%zz%"), "a b%zz%")
+  T.eq(resolve.percent_decode("a%00b"), nil)
+end)
+
 T.test("empty target resolves to from_rel and its anchors", function()
   local ix = index.new("/vault", "obsidian")
   ix:set("sub/self.md", {

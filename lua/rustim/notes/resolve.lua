@@ -29,8 +29,11 @@ local function dir_of(rel)
   return vim.fs.dirname(rel)
 end
 
--- Single-pass percent-decoding rejects decoded NUL bytes and leaves malformed `%` literal.
-local function percent_decode(s)
+--- Decode a link target or anchor in a single pass. A malformed `%` stays
+--- literal; a decoded NUL byte returns nil.
+---@param s string
+---@return string|nil
+function M.percent_decode(s)
   local decoded = s:gsub("%%(%x%x)", function(hex)
     return string.char(tonumber(hex, 16))
   end)
@@ -183,7 +186,7 @@ local function find_slug_anchor(doc, anchor)
   if not doc or type(anchor) ~= "string" or anchor == "" then
     return nil
   end
-  local decoded = percent_decode(anchor)
+  local decoded = M.percent_decode(anchor)
   if not decoded then
     return nil
   end
@@ -274,7 +277,7 @@ local function resolve_md(ix, from_rel, target, anchor)
     }
   end
 
-  local decoded = percent_decode(target)
+  local decoded = M.percent_decode(target)
   if not decoded then
     return nil
   end
@@ -293,7 +296,7 @@ local function resolve_md(ix, from_rel, target, anchor)
   end
 
   if ix.flavor == "obsidian" then
-    local decoded_anchor = anchor and percent_decode(anchor) or nil
+    local decoded_anchor = anchor and M.percent_decode(anchor) or nil
     if not anchor or decoded_anchor then
       return resolve_wiki(ix, from_rel, decoded, decoded_anchor)
     end
@@ -371,7 +374,7 @@ local function could_target(span, from_rel, rel, keys, has_slash)
       return false
     end
     if target:find("%", 1, true) then
-      target = percent_decode(target)
+      target = M.percent_decode(target)
       if not target then
         return false
       end
