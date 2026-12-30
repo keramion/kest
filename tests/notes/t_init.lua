@@ -96,6 +96,24 @@ T.test("a note in a vault gets rendering, the server, keys and an index that fol
   end)
 end)
 
+T.test("FocusGained picks up a note written outside the editor", function()
+  local root = uv.fs_realpath(T.vault({ [".obsidian/app.json"] = "{}", ["a.md"] = "# A\n" }))
+  with_setup(function()
+    local buf = open(root .. "/a.md")
+    local state = built(buf)
+    local rel = "outside.md"
+    vim.fn.writefile({ "# Outside" }, root .. "/" .. rel)
+    T.eq(state.ix.docs[rel], nil)
+
+    vim.api.nvim_exec_autocmds("FocusGained", {})
+    assert(vim.wait(2000, function()
+      return state.ix.docs[rel] ~= nil
+    end), "new note was not indexed")
+    T.eq(state.ix.docs[rel].headings[1].text, "Outside")
+    wipe(buf)
+  end)
+end)
+
 T.test("a folder without a vault marker is not scanned", function()
   local root = uv.fs_realpath(T.vault({ ["a.md"] = "# A\n", ["b.md"] = "# B\n" }))
   with_setup(function()
@@ -321,6 +339,66 @@ T.test("gx is guarded inside a real hover window opened with K", function()
     end)
 
     vim.ui.input, vim.ui.open, vim.notify = input, ui_open, notify_fn
+    vim.treesitter.start = ts_start
+    wipe(buf)
+    assert(ok, err)
+  end)
+end)
+
+T.test("gx refuses a relative link inside a hover window", function()
+  local files = {
+    [".obsidian/app.json"] = "{}",
+    ["a.md"] = "[[b]]\n",
+    ["b.md"] = "[rel](c.md)\n",
+    ["c.md"] = "# C\n",
+  }
+  local root = uv.fs_realpath(T.vault(files))
+  with_setup(function()
+    local buf = open(root .. "/a.md")
+    built(buf)
+    assert(vim.wait(2000, function()
+      local clients = vim.lsp.get_clients({ bufnr = buf, name = "rustim_notes" })
+      return #clients == 1 and clients[1].initialized == true
+    end), "lsp client not initialized")
+
+    local ui_open, notify_fn, definition = vim.ui.open, vim.notify, vim.lsp.buf.definition
+    local ts_start = vim.treesitter.start
+    local opened, seen, jumped = {}, {}, 0
+    vim.ui.open = function(target)
+      opened[#opened + 1] = target
+    end
+    vim.notify = function(msg)
+      seen[#seen + 1] = msg
+    end
+    vim.lsp.buf.definition = function()
+      jumped = jumped + 1
+    end
+    -- Clean headless runs have no markdown parser installed.
+    vim.treesitter.start = function() end
+
+    local ok, err = pcall(function()
+      vim.api.nvim_win_set_cursor(0, { 1, 2 })
+      vim.lsp.buf.hover()
+      assert(vim.wait(2000, function()
+        local w = vim.b[buf].lsp_floating_preview
+        return w ~= nil and vim.api.nvim_win_is_valid(w)
+      end), "hover did not open")
+      vim.lsp.buf.hover()
+      assert(vim.wait(2000, function()
+        return vim.api.nvim_get_current_buf() ~= buf
+      end), "did not enter hover window")
+      local hwin = vim.api.nvim_get_current_win()
+      T.eq(vim.api.nvim_buf_get_lines(0, 0, 1, false), { "[rel](c.md)" })
+
+      vim.api.nvim_win_set_cursor(hwin, { 1, 1 })
+      vim.cmd("normal gx")
+      assert(table.concat(seen, "\n"):find("cannot follow relative link from hover", 1, true), "expected relative link refusal")
+      T.eq(jumped, 0)
+      T.eq(opened, {})
+      vim.api.nvim_win_close(hwin, true)
+    end)
+
+    vim.ui.open, vim.notify, vim.lsp.buf.definition = ui_open, notify_fn, definition
     vim.treesitter.start = ts_start
     wipe(buf)
     assert(ok, err)

@@ -347,6 +347,39 @@ T.test("open_url refuses U+061C, U+2028, U+2029, and U+FEFF", function()
   end
 end)
 
+T.test("open_url rejects percent-encoded control bytes and spaces in mailto addresses", function()
+  local actions = require("rustim.notes.actions")
+  for _, url in ipairs({
+    "mailto:a@b.com%0Abcc:c@d.com",
+    "mailto:a@b.com%0D%0ASubject:x",
+    "mailto:a@b.com%00x",
+    "mailto:a@b.com%7fx",
+    "mailto:a@b.com%c2%9bx",
+    "mailto:a@b.com%20x",
+  }) do
+    with_ui_stubs("y", function(state)
+      local ok, err = actions.open_url(url)
+      T.eq(ok, false, url)
+      T.eq(type(err), "string", url)
+      T.eq(#state.prompts, 0, url)
+      T.eq(#state.opened, 0, url)
+    end)
+  end
+  for _, item in ipairs({
+    { "mailto:u%2Btag@e.com", "mailto:u%2Btag@e.com" },
+    { "mailto:j%C3%BCrgen@e.com", "mailto:j%C3%BCrgen@e.com" },
+    { "https://e.com/?t=a%0Ab", "https://e.com/?t=a%0Ab" },
+    { "mailto:a@b.com?subject=a%0Ab", "mailto:a@b.com" },
+  }) do
+    with_ui_stubs("y", function(state)
+      local ok = actions.open_url(item[1])
+      T.eq(ok, true, item[1])
+      T.eq(#state.prompts, 1, item[1])
+      T.eq(state.opened, { item[2] }, item[1])
+    end)
+  end
+end)
+
 -- The flavor chosen for a buffer can differ from the one its folder implies.
 T.test("toggle_task uses the given profile", function()
   local actions = require("rustim.notes.actions")

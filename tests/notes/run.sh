@@ -4,9 +4,10 @@
 # can never read or change the real config, state or trust list.
 set -eu
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)
-sandbox=$(mktemp -d)
+sandbox=$(mktemp -d "${TMPDIR:-/tmp}/rustim.XXXXXX")
 trap 'rm -rf -- "$sandbox"' EXIT INT TERM
 mkdir "$sandbox/config" "$sandbox/data" "$sandbox/state" "$sandbox/cache" "$sandbox/tmp"
+cd "$root"
 
 XDG_CONFIG_HOME=$sandbox/config \
 XDG_DATA_HOME=$sandbox/data \

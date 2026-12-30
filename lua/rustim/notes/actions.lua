@@ -6,13 +6,17 @@ local vault = require("rustim.notes.vault")
 
 local M = {}
 
+local function has_control(s)
+  -- UTF-8 C1 controls (U+0080..U+009F = 0xC2 0x80..0x9F) can drive terminal escape sequences.
+  return s:find("[%z\1-\32\127]") ~= nil or s:find("\194[\128-\159]") ~= nil
+end
+
 local function sanitize_url(url)
   if type(url) ~= "string" or url == "" then
     return nil, "invalid URL"
   end
   -- Check before stripping mailto parameters so control bytes in a query are still rejected.
-  -- UTF-8 C1 controls (U+0080..U+009F = 0xC2 0x80..0x9F) can drive terminal escape sequences.
-  if url:find("[%z\1-\32\127]") or url:find("\194[\128-\159]") then
+  if has_control(url) then
     return nil, "URL contains control characters or spaces"
   end
 
@@ -45,6 +49,9 @@ local function sanitize_url(url)
     local clean = q and url:sub(1, q - 1) or url
     if #clean <= #scheme + 1 then
       return nil, "empty mailto address"
+    end
+    if has_control(vim.uri_decode(clean)) then
+      return nil, "mailto address contains encoded control characters or spaces"
     end
     return clean, nil
   end
