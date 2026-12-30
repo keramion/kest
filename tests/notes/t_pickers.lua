@@ -213,6 +213,24 @@ T.test("search_opts enforces vault root and sees what the listing sees", functio
   no_telescope_loaded()
 end)
 
+T.test("search_opts refuses a partial index so standalone folders are never searched", function()
+  local root = T.vault({ ["a.md"] = "# A\n", ["other.md"] = "secret\n" })
+  local ix = index.new(root, "gfm")
+  ix.partial = true
+  T.eq(pickers.search_opts({ ix = ix, root = root }), nil)
+
+  local seen = {}
+  local orig_notify = vim.notify
+  vim.notify = function(msg)
+    seen[#seen + 1] = msg
+  end
+  local ok, err = pcall(pickers.search, { ix = ix, root = root })
+  vim.notify = orig_notify
+  assert(ok, err)
+  assert(#seen > 0, "expected refusal notification for partial index")
+  no_telescope_loaded()
+end)
+
 T.test("all contract picker functions are exported", function()
   for _, name in ipairs({ "switcher", "backlinks", "tags", "properties", "search" }) do
     assert(type(pickers[name]) == "function", "missing function: " .. name)

@@ -581,3 +581,28 @@ T.test("the server spawns no timers after terminate", function()
   vim.api.nvim_buf_delete(buf, { force = true })
   assert(ok, err)
 end)
+
+T.test("starting for another root detaches the earlier rustim_notes client", function()
+  local va = T.vault({ ["a.md"] = "# A\n" })
+  local vb = T.vault({ ["b.md"] = "# B\n" })
+  local ix_a = build(va, "obsidian")
+  local ix_b = build(vb, "obsidian")
+  local buf = open(va .. "/a.md")
+  local client_a = attach(buf, ix_a, va)
+  local client_b = attach(buf, ix_b, vb)
+  local clients = vim.lsp.get_clients({ bufnr = buf, name = "rustim_notes" })
+  local ok, err = pcall(function()
+    T.eq(#clients, 1)
+    T.eq(clients[1].root_dir, vb)
+    lsp.detach(buf)
+    T.eq(#vim.lsp.get_clients({ bufnr = buf, name = "rustim_notes" }), 0)
+  end)
+  if not client_a:is_stopped() then
+    stop(client_a)
+  end
+  if not client_b:is_stopped() then
+    stop(client_b)
+  end
+  vim.api.nvim_buf_delete(buf, { force = true })
+  assert(ok, err)
+end)

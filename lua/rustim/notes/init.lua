@@ -40,6 +40,9 @@ local function under(root, path)
 end
 
 local function build(entry)
+  -- Mark unready so commands and diagnostics wait until every file uses the
+  -- current flavor and disk state.
+  entry.ix.ready = false
   entry.ix:build(function()
     local waiters = entry.waiters
     entry.waiters = {}
@@ -148,13 +151,24 @@ local function saved(buf)
   index_changed()
 end
 
--- `gx` in notes: only web and mail addresses leave the editor, after a prompt.
--- Neovim's own `gx` would hand any file name from a note to the system.
+local function open_url(target)
+  local ok, err = notes("actions").open_url(target)
+  if not ok and err ~= "cancelled" then
+    notify(err)
+  end
+end
+
+-- `gx` in notes and note hover windows: only web and mail addresses leave the
+-- editor, after a prompt. Neovim's own `gx` would hand any file name to the
+-- system.
 local function open_link()
-  local state = buffers[api.nvim_get_current_buf()]
+  local buf = api.nvim_get_current_buf()
+  local state = buffers[buf]
+  local src = vim.w[0].lsp_floating_bufnr
+  local hover_state = not state and src and buffers[src] or nil
   local col = api.nvim_win_get_cursor(0)[2]
   local inline = notes("inline")
-  local profile = notes("flavor").get(state and state.flavor)
+  local profile = notes("flavor").get((state or hover_state) and (state or hover_state).flavor)
   local found
   -- Spans are sorted by start, so the last hit is the innermost one.
   for _, span in ipairs(inline.scan(api.nvim_get_current_line(), profile)) do
@@ -168,12 +182,45 @@ local function open_link()
   end
   local address = found.kind ~= "wiki" and found.kind ~= "embed" and inline.has_scheme(found.target or "")
   if not address then
+    if hover_state then
+      return notify("cannot follow relative link from hover")
+    end
     return vim.lsp.buf.definition()
   end
-  local ok, err = notes("actions").open_url(found.target)
-  if not ok and err ~= "cancelled" then
-    notify(err)
+  open_url(found.target)
+end
+
+local function open_visual_link()
+  local lines = vim.fn.getregion(vim.fn.getpos("v"), vim.fn.getpos("."), { type = vim.fn.mode() })
+  api.nvim_feedkeys(api.nvim_replace_termcodes("<Esc>", true, false, true), "nx", false)
+  local target = table.concat(lines, "\n")
+  if target == "" then
+    return notify("no link selected")
   end
+  open_url(target)
+end
+
+local function map_gx(buf)
+  vim.keymap.set("n", "gx", open_link, { buffer = buf, desc = "Open link" })
+  vim.keymap.set("x", "gx", open_visual_link, { buffer = buf, desc = "Open selected link" })
+end
+
+-- Hover previews opened from a note are scratch buffers outside `buffers`, so
+-- guard `gx` on the preview buffer itself.
+local function guard_hover(win)
+  if not api.nvim_win_is_valid(win) then
+    return
+  end
+  local src = vim.w[win].lsp_floating_bufnr
+  if not (src and buffers[src]) then
+    return
+  end
+  local buf = api.nvim_win_get_buf(win)
+  if vim.b[buf].rustim_notes_hover_guarded then
+    return
+  end
+  vim.b[buf].rustim_notes_hover_guarded = true
+  map_gx(buf)
 end
 
 -- The index and context a command works on: those of the current note, else of
@@ -182,7 +229,13 @@ local function current()
   local buf = api.nvim_get_current_buf()
   local state = buffers[buf]
   if state and state.ix then
-    return indexes[state.root], { ix = state.ix, root = state.root, rel = state.rel, buf = buf }
+    return indexes[state.root], {
+      ix = state.ix,
+      root = state.root,
+      rel = state.rel,
+      buf = buf,
+      changed = index_changed,
+    }
   end
   local vault = notes("vault")
   local configured = vault.configured().vault
@@ -193,7 +246,7 @@ local function current()
   end
   local flavor = found and found.root == root and found.flavor or "obsidian"
   local entry = index_for(root, flavor)
-  return entry, { ix = entry.ix, root = root, buf = buf }
+  return entry, { ix = entry.ix, root = root, buf = buf, changed = index_changed }
 end
 
 local function with_index(fn)
@@ -217,6 +270,9 @@ local function new_note(ctx)
       return notify("cannot create note: " .. tostring(err))
     end
     ctx.ix:reload(rel)
+    if ctx.changed then
+      ctx.changed()
+    end
     pickers.open_note(ctx.root, rel)
   end)
 end
@@ -238,11 +294,20 @@ local function set_flavor(name)
     if other == state or (state.root and other.root == state.root) then
       other.flavor = name
       notes("render").attach(buf, flavor.get(name))
+      -- `Index:build` skips dirty notes, and partial indexes are never scanned,
+      -- so re-parse open unsaved and standalone buffers under the new flavor.
+      if other.ix and other.rel and (other.ix.partial or other.ix.dirty[other.rel] or vim.bo[buf].modified) then
+        reindex(buf)
+      end
     end
   end
   -- Files are parsed by flavor, so the whole vault is read again.
-  if state.ix and not state.ix.partial then
-    build(indexes[state.root])
+  if state.ix then
+    if not state.ix.partial then
+      build(indexes[state.root])
+    else
+      index_changed()
+    end
   end
   notify("flavor: " .. name, vim.log.levels.INFO)
 end
@@ -279,7 +344,10 @@ local COMMANDS = {
     notes("daily").insert_template(ctx)
   end,
   checkbox = function()
-    notes("actions").toggle_task(api.nvim_get_current_buf(), api.nvim_win_get_cursor(0)[1] - 1)
+    local buf = api.nvim_get_current_buf()
+    local state = buffers[buf]
+    local profile = state and notes("flavor").get(state.flavor) or nil
+    notes("actions").toggle_task(buf, api.nvim_win_get_cursor(0)[1] - 1, profile)
   end,
   render = function()
     notes("render").toggle(0)
@@ -301,13 +369,16 @@ local GLOBAL_KEYS = {
   { "s", "search", "Search notes" },
 }
 
+local RENDER_KEY = { "v", "render", "Toggle rendering" }
+local REMOTE_KEYS = { RENDER_KEY }
+
 local BUFFER_KEYS = {
   { "b", "backlinks", "Backlinks" },
   { "t", "tags", "Tags" },
   { "r", "rename", "Rename note or heading" },
   { "i", "template", "Insert template" },
   { "x", "checkbox", "Toggle checkbox" },
-  { "v", "render", "Toggle rendering" },
+  RENDER_KEY,
   { "f", "flavor", "Switch Markdown flavor" },
 }
 
@@ -332,6 +403,11 @@ function M.attach(buf)
   local remote = vim.b[buf].rustim_remote_uri ~= nil or api.nvim_buf_get_name(buf):find("^rustim%-ssh://") ~= nil
   -- Popups such as hover windows are Markdown too, but no notes.
   if vim.bo[buf].buftype ~= "" and not remote then
+    for _, win in ipairs(api.nvim_list_wins()) do
+      if api.nvim_win_get_buf(win) == buf then
+        guard_hover(win)
+      end
+    end
     return
   end
 
@@ -353,9 +429,11 @@ function M.attach(buf)
       reindex(buf)
     end
     notes("lsp").start(buf, state.ix, state.root)
+  elseif package.loaded["rustim.notes.lsp"] then
+    notes("lsp").detach(buf)
   end
-  map_keys(BUFFER_KEYS, buf)
-  vim.keymap.set("n", "gx", open_link, { buffer = buf, desc = "Open link" })
+  map_keys(remote and REMOTE_KEYS or BUFFER_KEYS, buf)
+  map_gx(buf)
 end
 
 local function complete_command(lead, line)
@@ -391,6 +469,12 @@ function M.setup()
   end
 
   on("FileType", "markdown", M.attach)
+  api.nvim_create_autocmd("WinEnter", {
+    group = group,
+    callback = function()
+      guard_hover(api.nvim_get_current_win())
+    end,
+  })
   on({ "TextChanged", "TextChangedI" }, nil, function(buf)
     if buffers[buf] then
       reindex_soon(buf)
