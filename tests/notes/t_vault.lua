@@ -523,6 +523,39 @@ local function with_home(new_home, fn)
   if not ok then error(err, 0) end
 end
 
+T.test("excluded matches AppleDouble files and directories at any depth", function()
+  T.eq(vault.excluded("._Note.md"), true)
+  T.eq(vault.excluded("sub/._Other.md"), true)
+  T.eq(vault.excluded("._dir/a.md"), true)
+  for _, rel in ipairs({ "Note.md", "sub/Note.md", ".hidden.md", "_Note.md", "a._b.md" }) do
+    T.eq(vault.excluded(rel), false, "expected false for " .. rel)
+  end
+end)
+
+T.test("list leaves out AppleDouble files and directories with rg and vim.fs.dir", function()
+  local root = T.vault({
+    ["Note.md"] = "# Note",
+    ["._Note.md"] = "x",
+    ["sub/._Other.md"] = "x",
+    ["._dir/a.md"] = "x",
+  })
+  local empty_bin = T.vault({})
+  -- split_and_sort filters again, so the listing alone does not prove the glob is there.
+  T.eq(vim.list_contains(vault.rg_filters(), "!._*"), true, "rg glob")
+
+  local md, other, partial = run_list(root)
+  T.eq(md, { "Note.md" }, "rg md")
+  T.eq(other, {}, "rg other")
+  T.eq(partial, false, "rg partial")
+
+  with_path(empty_bin, function()
+    local fmd, fother, fpartial = run_list(root)
+    T.eq(fmd, { "Note.md" }, "fallback md")
+    T.eq(fother, {}, "fallback other")
+    T.eq(fpartial, false, "fallback partial")
+  end)
+end)
+
 T.test("list matches between rg and vim.fs.dir for hidden, ignored, symlinked, and excluded files", function()
   local root = T.vault({
     ["a.md"] = "a",
