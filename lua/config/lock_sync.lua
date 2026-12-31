@@ -88,7 +88,7 @@ function M.after_setup()
   end
   local manage = require("lazy.manage")
   local headless = #vim.api.nvim_list_uis() == 0
-  vim.notify("rustim: plugin pins changed (upgrade?); restoring plugins to lazy-lock.json")
+  vim.notify("kest: plugin pins changed (upgrade?); restoring plugins to lazy-lock.json")
   local function restore()
     local f = io.open(M.lockfile, "wb")
     if not f then return end

@@ -77,7 +77,7 @@ jobs:
       - name: Upload dist artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: rustim-dist
+          name: kest-dist
           path: dist/
           retention-days: 7
 
@@ -101,7 +101,7 @@ jobs:
       - name: Download dist artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: rustim-dist
+          name: kest-dist
           path: dist
 
       - name: Verify checksum, install offline without Homebrew, and run headless
@@ -111,7 +111,7 @@ jobs:
           TARGET: ${{ matrix.target }}
         run: |
           set -eu
-          tarball="rustim-${VERSION}-${TARGET}.tar.gz"
+          tarball="kest-${VERSION}-${TARGET}.tar.gz"
           cd dist
           if command -v sha256sum >/dev/null 2>&1; then
             grep "  ${tarball}\$" SHA256SUMS | sha256sum -c -
@@ -122,7 +122,7 @@ jobs:
           work=$(mktemp -d)
           trap 'rm -rf "$work"' EXIT
           tar -xzf "$tarball" -C "$work"
-          cd "$work/rustim-${VERSION}-${TARGET}"
+          cd "$work/kest-${VERSION}-${TARGET}"
 
           # Isolate XDG, strip Homebrew from PATH, and block curl/wget to prove
           # the release tarball installs completely offline with zero brew.
@@ -142,13 +142,13 @@ jobs:
           ./install.sh --bin-dir "$work/bin"
 
           # Verify bundled nvim and tree-sitter work through the installed launcher.
-          shown=$("$work/bin/rustim" --version | head -n 1)
+          shown=$("$work/bin/kest" --version | head -n 1)
           echo "$shown"
           case $shown in
-            "rustim $VERSION"|"rustim $VERSION,"*|"rustim $VERSION "*) ;;
-            *) echo "rustim --version says '$shown', expected rustim $VERSION" >&2; exit 1 ;;
+            "kest $VERSION"|"kest $VERSION,"*|"kest $VERSION "*) ;;
+            *) echo "kest --version says '$shown', expected kest $VERSION" >&2; exit 1 ;;
           esac
-          "$work/bin/rustim" --headless -c 'lua assert(vim.fn.executable("tree-sitter") == 1, "tree-sitter missing")' -c 'qa!'
+          "$work/bin/kest" --headless -c 'lua assert(vim.fn.executable("tree-sitter") == 1, "tree-sitter missing")' -c 'qa!'
 
   publish:
     name: Publish GitHub Release
@@ -157,6 +157,8 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -164,8 +166,15 @@ jobs:
       - name: Download dist artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: rustim-dist
+          name: kest-dist
           path: dist
+
+      - name: Attest where the archives were built
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dist/kest-*.tar.gz
+            dist/SHA256SUMS
 
       - name: Create GitHub Release
         env:
@@ -173,7 +182,7 @@ jobs:
           TAG: ${{ needs.build.outputs.version }}
         run: |
           gh release create "$TAG" \
-            dist/rustim-*.tar.gz \
+            dist/kest-*.tar.gz \
             dist/SHA256SUMS \
-            --title "rustim $TAG" \
+            --title "kest $TAG" \
             --generate-notes

@@ -1,9 +1,9 @@
--- Path confinement and local-buffer checks for rustim notes.
-local flavor = require("rustim.notes.flavor")
+-- Path confinement and local-buffer checks for kest notes.
+local flavor = require("kest.notes.flavor")
 local fsops = require("config.fsops")
 local platform = require("config.platform")
-local roots = require("rustim.notes.roots")
-local text = require("rustim.notes.text")
+local roots = require("kest.notes.roots")
+local text = require("kest.notes.text")
 
 local uv = vim.uv
 local M = {}
@@ -222,7 +222,7 @@ function M.local_path(buf)
   if vim.bo[buf].buftype ~= "" then return nil end
   local name = vim.api.nvim_buf_get_name(buf)
   if name == "" or name:match(REMOTE_URI_PATTERN) then return nil end
-  if vim.b[buf].rustim_remote_uri ~= nil then return nil end
+  if vim.b[buf].kest_remote_uri ~= nil then return nil end
 
   local abs = is_abs(name) and name or ((canon_real(uv.cwd()) or "/") .. "/" .. name)
   local resolved = real(abs, true)
@@ -231,7 +231,7 @@ function M.local_path(buf)
   for _, kind in ipairs({ "run", "state" }) do
     local base = vim.fn.stdpath(kind)
     if base and base ~= "" then
-      local mdir = real(base .. "/rustim-remote", true)
+      local mdir = real(base .. "/kest-remote", true)
       if mdir and under(resolved, mdir) then return nil end
     end
   end
@@ -553,16 +553,16 @@ function M.obsidian_settings(root)
   return out
 end
 
---- Read notes configuration from `vim.g.rustim_notes` and `RUSTIM_NOTES_VAULT`.
+--- Read notes configuration from `vim.g.kest_notes` and `KEST_NOTES_VAULT`.
 --- A vault setting that cannot be used is reported in `invalid` and `reason`.
 ---@return { enabled: boolean, vault: string|nil, invalid?: string, reason?: string }
 function M.configured()
-  local raw = vim.g.rustim_notes
+  local raw = vim.g.kest_notes
   if raw == false then
     return { enabled = false, vault = nil }
   end
   local cfg = type(raw) == "table" and raw or {}
-  local env_vault = vim.env.RUSTIM_NOTES_VAULT
+  local env_vault = vim.env.KEST_NOTES_VAULT
   -- An explicitly set env override wins even when it points to a missing folder.
   local candidate = (env_vault ~= nil and env_vault ~= "") and env_vault or cfg.vault
   if candidate == nil or candidate == "" then

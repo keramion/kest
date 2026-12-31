@@ -1,7 +1,7 @@
 #!/bin/sh
-# Build self-contained, per-architecture rustim release tarballs + SHA256SUMS.
+# Build self-contained, per-architecture kest release tarballs + SHA256SUMS.
 #
-# Each tarball contains the rustim config, installer, launcher, deps.lock, and
+# Each tarball contains the kest config, installer, launcher, deps.lock, and
 # a vendor/ directory holding the pinned, SHA-256-verified upstream binaries
 # for one OS/arch (Neovim, tree-sitter CLI, blink.cmp fuzzy matcher).
 # Running `./install.sh` inside an unpacked release tarball installs everything
@@ -14,7 +14,7 @@
 # Targets: macos-x86_64, macos-arm64, linux-x86_64, linux-arm64, or "all" (default).
 #
 # Offline testing: pass --url-base file:///path/to/fixtures (or set
-# RUSTIM_FETCH_URL_BASE) to fetch artifacts from a local folder instead of GitHub.
+# KEST_FETCH_URL_BASE) to fetch artifacts from a local folder instead of GitHub.
 
 set -eu
 
@@ -22,8 +22,8 @@ REPO=$(cd -P -- "$(dirname -- "$0")/.." && pwd -P)
 VERSION=""
 TARGET="all"
 OUT_DIR="$REPO/dist"
-DEPS_LOCK="${RUSTIM_DEPS_LOCK:-$REPO/deps.lock}"
-URL_BASE="${RUSTIM_FETCH_URL_BASE:-}"
+DEPS_LOCK="${KEST_DEPS_LOCK:-$REPO/deps.lock}"
+URL_BASE="${KEST_FETCH_URL_BASE:-}"
 
 ALL_TARGETS="macos-x86_64 macos-arm64 linux-x86_64 linux-arm64"
 
@@ -55,7 +55,7 @@ done
 
 [ -f "$DEPS_LOCK" ] || die "deps.lock not found: $DEPS_LOCK"
 [ -f "$REPO/init.lua" ] && [ -d "$REPO/lua/config" ] ||
-  die "$REPO does not look like a rustim checkout"
+  die "$REPO does not look like a kest checkout"
 
 if [ -z "$VERSION" ]; then
   # Commit-based version (v<MAJOR>.<MINOR>.<commits>), see scripts/version.sh.
@@ -75,7 +75,7 @@ case $VERSION in
 esac
 
 # The bundle's VERSION file (written below) holds the full version and is what
-# `rustim --version` shows. The tracked VERSION file holds only the series
+# `kest --version` shows. The tracked VERSION file holds only the series
 # (MAJOR.MINOR); the patch number comes from commits (scripts/version.sh).
 if [ -r "$REPO/VERSION" ]; then
   IFS= read -r tracked < "$REPO/VERSION" || :
@@ -148,7 +148,7 @@ check_tar_safe() {
   [ -z "$bad" ] || die "refusing unsafe tar entry in $archive: $bad"
 }
 
-WORK=$(mktemp -d "${TMPDIR:-/tmp}/rustim-release.XXXXXX")
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/kest-release.XXXXXX")
 trap 'rm -rf -- "$WORK"' EXIT INT TERM
 
 mkdir -p -- "$OUT_DIR"
@@ -164,15 +164,15 @@ build_one() {
     *) die "unsupported target: $tgt (expected: $ALL_TARGETS, or all)" ;;
   esac
 
-  bundle_name="rustim-${VERSION}-${tgt}"
+  bundle_name="kest-${VERSION}-${tgt}"
   stage="$WORK/$bundle_name"
   mkdir -p -- "$stage/vendor"
 
   say "==> Building $bundle_name"
 
-  # 1. Copy rustim runtime, config, installer, and docs (exclude VCS, tests, scratch).
+  # 1. Copy kest runtime, config, installer, and docs (exclude VCS, tests, scratch).
   for item in init.lua lua colors bin doc docs install.sh lazy-lock.json \
-              README.md USERGUIDE.md LICENSE NOTICE CONTRIBUTING.md; do
+              README.md USERGUIDE.md LICENSE NOTICE CONTRIBUTING.md SECURITY.md; do
     [ -e "$REPO/$item" ] || continue
     cp -R -- "$REPO/$item" "$stage/"
   done

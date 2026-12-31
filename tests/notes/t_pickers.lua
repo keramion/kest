@@ -1,7 +1,7 @@
 local T = require("helpers")
-local index = require("rustim.notes.index")
-local pickers = require("rustim.notes.pickers")
-local text = require("rustim.notes.text")
+local index = require("kest.notes.index")
+local pickers = require("kest.notes.pickers")
+local text = require("kest.notes.text")
 
 local function no_telescope_loaded()
   for name in pairs(package.loaded) do

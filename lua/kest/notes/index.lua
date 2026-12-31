@@ -1,10 +1,10 @@
 -- In-memory index of one vault. Keys are paths below the root with "/"; nothing
 -- is written to disk.
-local flavor = require("rustim.notes.flavor")
-local inline = require("rustim.notes.inline")
-local parse = require("rustim.notes.parse")
-local text = require("rustim.notes.text")
-local vault = require("rustim.notes.vault")
+local flavor = require("kest.notes.flavor")
+local inline = require("kest.notes.inline")
+local parse = require("kest.notes.parse")
+local text = require("kest.notes.text")
+local vault = require("kest.notes.vault")
 
 local uv = vim.uv
 

@@ -1,11 +1,11 @@
 -- Merged local + remote recent files tracker & Telescope popup picker.
 --
--- Persists opened `rustim-ssh://` files in `stdpath("state")/remote_recent.json`
+-- Persists opened `kest-ssh://` files in `stdpath("state")/remote_recent.json`
 -- (mode 0600, atomic O_EXCL + rename writes) and merges them with Neovim's
 -- `v:oldfiles` in a single Telescope popup (`require("config.recent").pick()`).
 --
 -- Security:
---   * Local temporary mirrors (`rustim-remote/buf-*.tmp`) are filtered out.
+--   * Local temporary mirrors (`kest-remote/buf-*.tmp`) are filtered out.
 --   * Remote URIs are strictly validated via `config.remote.parse_uri` on both
 --     record and load (blocks SSH option injection, control chars, NUL bytes).
 --   * Picker disables file previewing so hovering a remote entry NEVER triggers
@@ -148,7 +148,7 @@ local function save()
   if ok then
     cache_stamp = file_stamp(M.db_path())
   else
-    vim.notify("rustim recent: " .. tostring(err), vim.log.levels.WARN)
+    vim.notify("kest recent: " .. tostring(err), vim.log.levels.WARN)
   end
   return ok, err
 end
@@ -221,7 +221,7 @@ local function is_mirror_path(path)
   for _, kind in ipairs({ "run", "state" }) do
     local base = vim.fn.stdpath(kind)
     if base and base ~= "" then
-      local mdir = vim.uv.fs_realpath(base .. "/rustim-remote")
+      local mdir = vim.uv.fs_realpath(base .. "/kest-remote")
       if mdir then
         mdir = platform.canon(mdir)
         if path == mdir or vim.startswith(path, mdir .. "/") then
@@ -268,7 +268,7 @@ end
 
 --- Return merged recent files (remote + local `v:oldfiles`), deduplicated.
 --- Order: in-session remote opens first, then `v:oldfiles` in its native
---- recency order (interleaving local and `rustim-ssh://` entries), then any
+--- recency order (interleaving local and `kest-ssh://` entries), then any
 --- remaining persisted remote entries from `remote_recent.json` as fallback.
 ---@param opts? { oldfiles?: string[] }
 ---@return table[]
@@ -293,11 +293,11 @@ function M.list(opts)
     end
   end
 
-  -- 2. Native v:oldfiles order (interleaves local and rustim-ssh:// entries)
+  -- 2. Native v:oldfiles order (interleaves local and kest-ssh:// entries)
   local oldfiles = opts.oldfiles or vim.v.oldfiles or {}
   for _, raw in ipairs(oldfiles) do
     if type(raw) == "string" and raw ~= "" then
-      if vim.startswith(raw, "rustim-ssh://") then
+      if vim.startswith(raw, "kest-ssh://") then
         local canonical, spec = normalize_remote_uri(raw)
         if canonical and spec and not seen_remote[canonical] then
           seen_remote[canonical] = true
@@ -361,7 +361,7 @@ function M.open_entry(entry)
   if entry.kind == "remote" then
     local canonical, _, err = normalize_remote_uri(entry.uri)
     if not canonical then
-      vim.notify("rustim recent: invalid remote URI: " .. tostring(err), vim.log.levels.ERROR)
+      vim.notify("kest recent: invalid remote URI: " .. tostring(err), vim.log.levels.ERROR)
       return false
     end
     vim.cmd("edit " .. vim.fn.fnameescape(canonical))

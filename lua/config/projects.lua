@@ -5,7 +5,7 @@
 -- stdpath("state")/projects.json (mode 0600).
 --
 -- Security:
---   * Remote buffers (rustim-ssh://, scp://, rustim-remote mirrors) are never
+--   * Remote buffers (kest-ssh://, scp://, kest-remote mirrors) are never
 --     recorded.
 --   * Selecting or opening a project changes Neovim's cwd and opens the popup file browser,
 --     but NEVER auto-trusts an untrusted repository. The picker shows each
@@ -30,7 +30,7 @@ local function is_remote_path(path)
   for _, kind in ipairs({ "run", "state" }) do
     local base = vim.fn.stdpath(kind)
     if base and base ~= "" then
-      local mdir = vim.uv.fs_realpath(base .. "/rustim-remote")
+      local mdir = vim.uv.fs_realpath(base .. "/kest-remote")
       if mdir then
         mdir = platform.canon(mdir)
         if path == mdir or vim.startswith(path, mdir .. "/") then return true end
@@ -118,7 +118,7 @@ function M.detect_root(path)
 end
 
 local cache, cache_stamp
--- Another rustim instance may have written the file: reload when its mtime/size
+-- Another kest instance may have written the file: reload when its mtime/size
 -- changed, so an add/remove here never drops entries written there.
 local function file_stamp()
   local st = vim.uv.fs_stat(db_path())
@@ -574,7 +574,7 @@ function M.pick()
 end
 
 function M.setup()
-  local aug = vim.api.nvim_create_augroup("rustim_projects", { clear = true })
+  local aug = vim.api.nvim_create_augroup("kest_projects", { clear = true })
   vim.api.nvim_create_autocmd({ "BufEnter", "DirChanged" }, {
     group = aug,
     callback = function(ev)

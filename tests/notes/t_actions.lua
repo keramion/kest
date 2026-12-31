@@ -30,7 +30,7 @@ local function get_lines(buf)
 end
 
 T.test("open_url allows http, https, and uppercase schemes after confirmation", function()
-  local actions = require("rustim.notes.actions")
+  local actions = require("kest.notes.actions")
   for _, url in ipairs({
     "http://example.com",
     "https://example.com/a?b=1#top",
@@ -49,7 +49,7 @@ T.test("open_url allows http, https, and uppercase schemes after confirmation", 
 end)
 
 T.test("open_url handles mailto and drops query string from ?", function()
-  local actions = require("rustim.notes.actions")
+  local actions = require("kest.notes.actions")
   with_ui_stubs("yes", function(state)
     local ok, err = actions.open_url("mailto:user@example.com")
     T.eq(ok, true)
@@ -83,7 +83,7 @@ T.test("open_url handles mailto and drops query string from ?", function()
 end)
 
 T.test("open_url refuses disallowed schemes, empty bodies, and non-strings", function()
-  local actions = require("rustim.notes.actions")
+  local actions = require("kest.notes.actions")
   for _, bad in ipairs({
     "file:///etc/passwd",
     "javascript:alert(1)",
@@ -115,7 +115,7 @@ T.test("open_url refuses disallowed schemes, empty bodies, and non-strings", fun
 end)
 
 T.test("open_url refuses control characters and spaces", function()
-  local actions = require("rustim.notes.actions")
+  local actions = require("kest.notes.actions")
   for _, bad in ipairs({
     "http://example.com\nfoo",
     "http://example.com\rfoo",
@@ -140,7 +140,7 @@ T.test("open_url refuses control characters and spaces", function()
 end)
 
 T.test("open_url opens only when fsops.is_yes accepts the answer", function()
-  local actions = require("rustim.notes.actions")
+  local actions = require("kest.notes.actions")
   for _, no in ipairs({ "n", "no", "", "maybe", nil }) do
     with_ui_stubs(no, function(state)
       local ok, err = actions.open_url("https://example.com")
@@ -161,7 +161,7 @@ T.test("open_url opens only when fsops.is_yes accepts the answer", function()
 end)
 
 T.test("toggle_task flips [ ] and [x] across list markers and keeps quote prefixes", function()
-  local actions = require("rustim.notes.actions")
+  local actions = require("kest.notes.actions")
   local buf = make_buf({
     "- [ ] unchecked",
     "- [x] checked",
@@ -199,7 +199,7 @@ T.test("toggle_task flips [ ] and [x] across list markers and keeps quote prefix
 end)
 
 T.test("toggle_task adds [ ] to list items without a box", function()
-  local actions = require("rustim.notes.actions")
+  local actions = require("kest.notes.actions")
   local buf = make_buf({
     "- item",
     "  * nested",
@@ -227,7 +227,7 @@ T.test("toggle_task adds [ ] to list items without a box", function()
 end)
 
 T.test("toggle_task leaves non-list lines, non-text blocks, and custom task states unchanged", function()
-  local actions = require("rustim.notes.actions")
+  local actions = require("kest.notes.actions")
   local original = {
     "---",
     "- [ ] frontmatter",
@@ -253,7 +253,7 @@ T.test("toggle_task leaves non-list lines, non-text blocks, and custom task stat
 end)
 
 T.test("toggle_task respects obsidian comment blocks", function()
-  local actions = require("rustim.notes.actions")
+  local actions = require("kest.notes.actions")
   local root = T.vault({
     [".obsidian/daily-notes.json"] = "{}",
     ["note.md"] = "%%\n- [ ] hidden\n%%\n- [ ] visible\n",
@@ -271,7 +271,7 @@ T.test("toggle_task respects obsidian comment blocks", function()
 end)
 
 T.test("toggle_task ignores invalid buffers and out-of-range rows", function()
-  local actions = require("rustim.notes.actions")
+  local actions = require("kest.notes.actions")
   local buf = make_buf({ "- [ ] one" })
   actions.toggle_task(buf, -1)
   actions.toggle_task(buf, 1)
@@ -282,7 +282,7 @@ end)
 
 -- C1 controls can rewrite the terminal line that asks for confirmation.
 T.test("open_url refuses C1 control characters", function()
-  local actions = require("rustim.notes.actions")
+  local actions = require("kest.notes.actions")
   local input, open = vim.ui.input, vim.ui.open
   vim.ui.input = function(_, cb) cb("n") end
   vim.ui.open = function() end
@@ -294,7 +294,7 @@ end)
 
 -- A buffer with mixed line endings keeps "\r"; toggling must not add a second box.
 T.test("toggle_task checks an empty task on a CRLF line", function()
-  local actions = require("rustim.notes.actions")
+  local actions = require("kest.notes.actions")
   local buf = vim.api.nvim_create_buf(false, true)
   vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "- [ ]\r" })
   actions.toggle_task(buf, 0)
@@ -305,7 +305,7 @@ end)
 
 -- Bidirectional controls reorder what the prompt shows, disguising the address.
 T.test("open_url refuses Unicode bidirectional controls", function()
-  local actions = require("rustim.notes.actions")
+  local actions = require("kest.notes.actions")
   local codes = { 0x200E, 0x200F, 0x2066, 0x2067, 0x2068, 0x2069 }
   for code = 0x202A, 0x202E do
     codes[#codes + 1] = code
@@ -332,7 +332,7 @@ T.test("open_url refuses Unicode bidirectional controls", function()
 end)
 
 T.test("open_url refuses U+061C, U+2028, U+2029, and U+FEFF", function()
-  local actions = require("rustim.notes.actions")
+  local actions = require("kest.notes.actions")
   for _, item in ipairs({
     { "U+061C", "\216\156" },
     { "U+2028", "\226\128\168" },
@@ -348,7 +348,7 @@ T.test("open_url refuses U+061C, U+2028, U+2029, and U+FEFF", function()
 end)
 
 T.test("open_url rejects percent-encoded control bytes and spaces in mailto addresses", function()
-  local actions = require("rustim.notes.actions")
+  local actions = require("kest.notes.actions")
   for _, url in ipairs({
     "mailto:a@b.com%0Abcc:c@d.com",
     "mailto:a@b.com%0D%0ASubject:x",
@@ -382,8 +382,8 @@ end)
 
 -- The flavor chosen for a buffer can differ from the one its folder implies.
 T.test("toggle_task uses the given profile", function()
-  local actions = require("rustim.notes.actions")
-  local flavor = require("rustim.notes.flavor")
+  local actions = require("kest.notes.actions")
+  local flavor = require("kest.notes.flavor")
   local buf = make_buf({ "%%", "- [ ] task" })
   actions.toggle_task(buf, 1, flavor.profiles.obsidian)
   T.eq(get_lines(buf), { "%%", "- [ ] task" })

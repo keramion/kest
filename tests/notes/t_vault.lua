@@ -1,6 +1,6 @@
 local T = require("helpers")
 local uv = vim.uv
-local vault = require("rustim.notes.vault")
+local vault = require("kest.notes.vault")
 
 local function symlink(target, path)
   local ok, err = uv.fs_symlink(target, path)
@@ -16,7 +16,7 @@ local function make_buf(opts)
     vim.bo[buf].buftype = opts.buftype
   end
   if opts.remote_uri ~= nil then
-    vim.b[buf].rustim_remote_uri = opts.remote_uri
+    vim.b[buf].kest_remote_uri = opts.remote_uri
   end
   return buf
 end
@@ -230,7 +230,7 @@ T.test("local_path refuses invalid buffers, non-empty buftype, empty name, URIs,
   end)
 
   for _, uri in ipairs({
-    "rustim-ssh://host/srv/a.md",
+    "kest-ssh://host/srv/a.md",
     "scp://host/a.md",
     "oil:///tmp/a",
     "http://example.com/a.md",
@@ -241,7 +241,7 @@ T.test("local_path refuses invalid buffers, non-empty buftype, empty name, URIs,
     end)
   end
 
-  with_buf({ name = root .. "/a.md", remote_uri = "rustim-ssh://host/a.md" }, function(buf)
+  with_buf({ name = root .. "/a.md", remote_uri = "kest-ssh://host/a.md" }, function(buf)
     T.eq(vault.local_path(buf), nil)
   end)
   with_buf({ name = root .. "/a.md", remote_uri = "" }, function(buf)
@@ -249,10 +249,10 @@ T.test("local_path refuses invalid buffers, non-empty buftype, empty name, URIs,
   end)
 end)
 
-T.test("local_path refuses paths under stdpath run/state rustim-remote", function()
+T.test("local_path refuses paths under stdpath run/state kest-remote", function()
   local run_base = vim.fn.stdpath("run")
   local state_base = vim.fn.stdpath("state")
-  local state_remote = state_base .. "/rustim-remote"
+  local state_remote = state_base .. "/kest-remote"
   local state_file = state_remote .. "/buf-test.md"
   vim.fn.mkdir(state_remote, "p")
   local fd = assert(uv.fs_open(state_file, "w", 420))
@@ -271,11 +271,11 @@ T.test("local_path refuses paths under stdpath run/state rustim-remote", functio
   with_buf({ name = root .. "/to_remote.md" }, function(buf)
     T.eq(vault.local_path(buf), nil)
   end)
-  with_buf({ name = run_base .. "/rustim-remote/buf-1.tmp" }, function(buf)
+  with_buf({ name = run_base .. "/kest-remote/buf-1.tmp" }, function(buf)
     T.eq(vault.local_path(buf), nil)
   end)
-  with_buf({ name = state_base .. "/rustim-remote-extra/ok.md" }, function(buf)
-    T.eq(vault.local_path(buf), assert(uv.fs_realpath(state_base)) .. "/rustim-remote-extra/ok.md")
+  with_buf({ name = state_base .. "/kest-remote-extra/ok.md" }, function(buf)
+    T.eq(vault.local_path(buf), assert(uv.fs_realpath(state_base)) .. "/kest-remote-extra/ok.md")
   end)
 end)
 
@@ -288,13 +288,13 @@ local function read_raw(path)
 end
 
 local function with_cfg(g_val, env_val, fn)
-  local old_g = vim.g.rustim_notes
-  local old_env = vim.env.RUSTIM_NOTES_VAULT
-  vim.g.rustim_notes = g_val
-  vim.env.RUSTIM_NOTES_VAULT = env_val
+  local old_g = vim.g.kest_notes
+  local old_env = vim.env.KEST_NOTES_VAULT
+  vim.g.kest_notes = g_val
+  vim.env.KEST_NOTES_VAULT = env_val
   local ok, err = pcall(fn)
-  vim.g.rustim_notes = old_g
-  vim.env.RUSTIM_NOTES_VAULT = old_env
+  vim.g.kest_notes = old_g
+  vim.env.KEST_NOTES_VAULT = old_env
   if not ok then error(err, 0) end
 end
 
@@ -440,7 +440,7 @@ T.test("configured handles disabled, empty, non-table, table, and invalid vault 
   end)
 end)
 
-T.test("configured lets RUSTIM_NOTES_VAULT win and expands env and tilde", function()
+T.test("configured lets KEST_NOTES_VAULT win and expands env and tilde", function()
   local table_vault = T.vault({ ["t.md"] = "table" })
   local env_vault = T.vault({ ["e.md"] = "env" })
   local link_parent = T.vault({})
@@ -462,14 +462,14 @@ T.test("configured lets RUSTIM_NOTES_VAULT win and expands env and tilde", funct
     T.eq(vault.configured(), { enabled = true, vault = env_vault })
   end)
 
-  local old_extra = vim.env.RUSTIM_NOTES_TEST_DIR
-  vim.env.RUSTIM_NOTES_TEST_DIR = env_vault
+  local old_extra = vim.env.KEST_NOTES_TEST_DIR
+  vim.env.KEST_NOTES_TEST_DIR = env_vault
   local ok1, err1 = pcall(function()
-    with_cfg({}, "$RUSTIM_NOTES_TEST_DIR", function()
+    with_cfg({}, "$KEST_NOTES_TEST_DIR", function()
       T.eq(vault.configured(), { enabled = true, vault = env_vault })
     end)
   end)
-  vim.env.RUSTIM_NOTES_TEST_DIR = old_extra
+  vim.env.KEST_NOTES_TEST_DIR = old_extra
   if not ok1 then error(err1, 0) end
 
   local fake_home = T.vault({ ["myvault/a.md"] = "ok" })
@@ -487,9 +487,9 @@ end)
 T.test("a backtick vault setting is never handed to the shell", function()
   local root = T.vault({})
   local marker = root .. "/ran"
-  vim.g.rustim_notes = { vault = "`touch " .. marker .. "`" }
+  vim.g.kest_notes = { vault = "`touch " .. marker .. "`" }
   local configured = vault.configured()
-  vim.g.rustim_notes = nil
+  vim.g.kest_notes = nil
   T.eq(configured.vault, nil)
   T.eq(vim.uv.fs_stat(marker), nil)
 end)

@@ -12,12 +12,12 @@ end
 local function find_vendor_blink_lib()
   local lib = blink_lib_name()
   local roots = {}
-  if vim.env.RUSTIM_VENDOR and vim.env.RUSTIM_VENDOR ~= "" then
-    roots[#roots + 1] = vim.env.RUSTIM_VENDOR
+  if vim.env.KEST_VENDOR and vim.env.KEST_VENDOR ~= "" then
+    roots[#roots + 1] = vim.env.KEST_VENDOR
   end
   local xdg_data = (vim.env.XDG_DATA_HOME and vim.env.XDG_DATA_HOME ~= "")
     and vim.env.XDG_DATA_HOME or ((vim.uv.os_homedir() or "") .. "/.local/share")
-  roots[#roots + 1] = xdg_data .. "/rustim/vendor"
+  roots[#roots + 1] = xdg_data .. "/kest/vendor"
   roots[#roots + 1] = vim.fn.stdpath("data") .. "/vendor"
 
   for _, root in ipairs(roots) do
