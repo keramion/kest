@@ -1,5 +1,5 @@
 local T = require("helpers")
-local text = require("rustim.notes.text")
+local text = require("kest.notes.text")
 
 T.test("lines drops leading UTF-8 BOM", function()
   T.eq(text.lines("\xef\xbb\xbfhello\nworld\n"), { "hello", "world" })
@@ -118,7 +118,7 @@ end)
 
 -- One stray NUL byte in a heading must not drop the whole note from the index.
 T.test("a NUL byte in a heading does not raise", function()
-  local index = require("rustim.notes.index")
+  local index = require("kest.notes.index")
   local ix = index.new("/unused", "gfm")
   local ok, err = pcall(ix.set, ix, "a.md", { "# a\0b" })
   assert(ok, err)

@@ -1,4 +1,4 @@
--- `:checkhealth rustim`
+-- `:checkhealth kest`
 -- Security note: never executes `cargo`, `rustc`, or `rust-analyzer` in cwd,
 -- because a repo's `rust-toolchain.toml` can trigger toolchain downloads or
 -- execute untrusted binaries. Checks use `executable()` / `exepath()` / `fs_stat()` only.
@@ -10,14 +10,14 @@ function M.check()
   local platform = require("config.platform")
   local trust = require("config.trust")
 
-  h.start("rustim")
+  h.start("kest")
 
   -- 1. Identity & engine version
   local ver = identity.version()
   if ver == "unknown" then
-    h.warn("rustim version: unknown (VERSION file missing at " .. identity.config_root() .. "/VERSION)")
+    h.warn("kest version: unknown (VERSION file missing at " .. identity.config_root() .. "/VERSION)")
   else
-    h.ok("rustim " .. ver)
+    h.ok("kest " .. ver)
   end
 
   local v = vim.version()
@@ -25,7 +25,7 @@ function M.check()
   if vim.version.ge(v, { 0, 12, 3 }) then
     h.ok("Based on NVIM " .. nv .. " (>= 0.12.3)")
   else
-    h.error("Based on NVIM " .. nv .. " (rustim requires Neovim >= 0.12.3 for CVE-2026-11487)")
+    h.error("Based on NVIM " .. nv .. " (kest requires Neovim >= 0.12.3 for CVE-2026-11487)")
   end
 
   h.info("Config root: " .. identity.config_root())
@@ -59,7 +59,7 @@ function M.check()
   else
     local ra_path = vim.fn.exepath("rust-analyzer")
     if ra_path ~= "" then
-      h.warn("rust-analyzer found on PATH (" .. ra_path .. "), but rustim prefers " .. ra)
+      h.warn("rust-analyzer found on PATH (" .. ra_path .. "), but kest prefers " .. ra)
     else
       h.warn("rust-analyzer: not found at " .. ra)
     end
@@ -73,10 +73,10 @@ function M.check()
   check_bin("rg", false)
   check_bin("tree-sitter", false)
 
-  h.start("rustim notes")
-  local notes = require("rustim.notes.vault").configured()
+  h.start("kest notes")
+  local notes = require("kest.notes.vault").configured()
   if not notes.enabled then
-    h.info("Turned off (vim.g.rustim_notes = false)")
+    h.info("Turned off (vim.g.kest_notes = false)")
   elseif notes.vault then
     h.ok("Vault: " .. notes.vault)
   elseif notes.invalid then

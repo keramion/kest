@@ -1,10 +1,10 @@
--- Completion context detection and item generation for rustim notes.
+-- Completion context detection and item generation for kest notes.
 -- All stored and returned lines and byte columns are 0-based; ends are exclusive.
-local flavor = require("rustim.notes.flavor")
-local inline = require("rustim.notes.inline")
-local resolve = require("rustim.notes.resolve")
-local text = require("rustim.notes.text")
-local vault = require("rustim.notes.vault")
+local flavor = require("kest.notes.flavor")
+local inline = require("kest.notes.inline")
+local resolve = require("kest.notes.resolve")
+local text = require("kest.notes.text")
+local vault = require("kest.notes.vault")
 
 local CompletionItemKind = vim.lsp.protocol.CompletionItemKind
 

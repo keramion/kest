@@ -1,6 +1,6 @@
-# Contributing to rustim
+# Contributing to kest
 
-Thanks for helping. A few rules keep rustim safe and readable.
+Thanks for helping. A few rules keep kest safe and readable.
 
 ## Security first
 
@@ -8,8 +8,8 @@ Thanks for helping. A few rules keep rustim safe and readable.
   `exrc`/`modeline` being off, or the "remote files are never trusted" rule.
 - Anything that starts a program must say where its arguments come from, and why
   a hostile file, repository or remote machine cannot choose that program.
-- Security problems: please report them privately to the maintainer (GitHub:
-  rezaie01) before opening a public issue.
+- Security problems: please report them privately, as [SECURITY.md](SECURITY.md)
+  describes, not in a public issue.
 
 ## Code style
 
@@ -37,7 +37,7 @@ commit that last changed `VERSION`). Merge commits count too.
 2. After it is merged, on an up-to-date `main`: `./scripts/version.sh` prints the
    version, for example `v0.3.12`.
 3. Tag that commit with exactly that version and push the tag:
-   `git tag -a v0.3.12 -m "rustim v0.3.12" && git push origin v0.3.12`.
+   `git tag -a v0.3.12 -m "kest v0.3.12" && git push origin v0.3.12`.
 4. The release workflow checks that the tag matches `scripts/version.sh`,
    builds and smoke-tests the archives, and publishes the GitHub Release.
 
@@ -47,4 +47,4 @@ A new series starts by changing `VERSION` (for example to `0.4`); that commit is
 ## License
 
 By contributing you agree that your work is licensed under Apache-2.0, like the
-rest of rustim.
+rest of kest.

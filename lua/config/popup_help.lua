@@ -18,13 +18,13 @@
 --   * ASCII-safe (`have_nerd_font == false` uses plain key names & ASCII arrows).
 --
 -- Configuration:
---   vim.g.rustim_popup_keys = "on"  (default; "auto"/"manual" also mean "on")
---   vim.g.rustim_popup_keys = "off" (disable dynamic popup menu triggers)
+--   vim.g.kest_popup_keys = "on"  (default; "auto"/"manual" also mean "on")
+--   vim.g.kest_popup_keys = "off" (disable dynamic popup menu triggers)
 local M = {}
 
 local platform = require("config.platform")
 
-local NS = vim.api.nvim_create_namespace("rustim_popup_help")
+local NS = vim.api.nvim_create_namespace("kest_popup_help")
 
 -- Registered popup specs keyed by prompt_bufnr:
 --   [bufnr] = { spec = table, win = int|nil, buf = int|nil }
@@ -33,7 +33,7 @@ local state = {}
 --- Whether dynamic popup keymaps are enabled.
 ---@return boolean
 function M.enabled()
-  return vim.g.rustim_popup_keys ~= "off"
+  return vim.g.kest_popup_keys ~= "off"
 end
 
 --- Normalize a Vim key notation string to raw termcodes for reliable comparison
@@ -50,7 +50,7 @@ end
 ---@return string
 local function display_key(lhs)
   if type(lhs) ~= "string" then return "" end
-  -- Normalize `<M-x>` to `<A-x>` for consistency with rustim docs/keys.
+  -- Normalize `<M-x>` to `<A-x>` for consistency with kest docs/keys.
   return (lhs:gsub("^<M%-", "<A-"))
 end
 
@@ -579,7 +579,7 @@ local function show_float(prompt_bufnr, mode, items)
   vim.bo[buf].bufhidden = "wipe"
   vim.bo[buf].swapfile = false
   vim.bo[buf].buflisted = false
-  vim.bo[buf].filetype = "rustim_popup_help"
+  vim.bo[buf].filetype = "kest_popup_help"
   vim.api.nvim_buf_set_lines(buf, 0, -1, false, layout.lines)
   vim.bo[buf].modifiable = false
 
@@ -755,7 +755,7 @@ function M.attach(prompt_bufnr, map, spec_or_name)
     desc = "Popup keymaps",
   })
 
-  local aug = vim.api.nvim_create_augroup("rustim_popup_help_" .. prompt_bufnr, { clear = true })
+  local aug = vim.api.nvim_create_augroup("kest_popup_help_" .. prompt_bufnr, { clear = true })
   -- Leaving the prompt (mouse into the results, a nested window) only closes
   -- the menu; the registration stays until the prompt buffer itself goes.
   vim.api.nvim_create_autocmd("BufLeave", {

@@ -63,7 +63,7 @@ end
 
 -- Insert mode: did the user move in the currently open menu?
 local navigated = false
-local aug = vim.api.nvim_create_augroup("rustim_completion_keys", { clear = true })
+local aug = vim.api.nvim_create_augroup("kest_completion_keys", { clear = true })
 vim.api.nvim_create_autocmd("User", {
   group = aug,
   pattern = { "BlinkCmpMenuOpen", "BlinkCmpMenuClose" },

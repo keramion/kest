@@ -1,9 +1,9 @@
-# rustim prebuilt dependencies, used only by `./install.sh --prebuilt`.
+# kest prebuilt dependencies, used only by `./install.sh --prebuilt`.
 #
 # Every line pins one upstream release asset by version AND SHA-256. The
 # installer downloads the asset for your OS/arch, refuses it unless the hash
 # matches exactly, and only then unpacks it under
-# ~/.local/share/rustim/vendor. Nothing here is ever run before it is checked.
+# ~/.local/share/kest/vendor. Nothing here is ever run before it is checked.
 #
 # The hashes are the sha256 digests GitHub records for each release asset
 # (https://docs.github.com/en/rest/releases/assets). To bump a version, change

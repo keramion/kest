@@ -1,5 +1,5 @@
 local T = require("helpers")
-local index = require("rustim.notes.index")
+local index = require("kest.notes.index")
 
 local uv = vim.uv
 
@@ -152,7 +152,7 @@ end)
 
 T.test("reload leaves files in skipped folders out of the index", function()
   local root = T.vault({ [".obsidian/a.md"] = "# a", ["x/.trash/b.md"] = "# b", ["target.md"] = "# t" })
-  local ix = require("rustim.notes.index").new(vim.uv.fs_realpath(root), "obsidian")
+  local ix = require("kest.notes.index").new(vim.uv.fs_realpath(root), "obsidian")
   for _, rel in ipairs({ ".obsidian/a.md", "x/.trash/b.md", "target.md" }) do
     ix:reload(rel)
   end
@@ -277,7 +277,7 @@ end)
 
 T.test("build keeps unsaved buffer text", function()
   local root = vim.uv.fs_realpath(T.vault({ ["a.md"] = "# disk" }))
-  local ix = require("rustim.notes.index").new(root, "obsidian")
+  local ix = require("kest.notes.index").new(root, "obsidian")
   ix:set("a.md", { "# unsaved" }, { dirty = true })
   local done = false
   ix:build(function()
@@ -335,7 +335,7 @@ end
 
 -- Stands in for vault.list so that a listing can be partial on demand.
 local function with_list(md, other, partial, fn)
-  local vault = require("rustim.notes.vault")
+  local vault = require("kest.notes.vault")
   local list = vault.list
   vault.list = function(_, cb)
     vim.schedule(function()
@@ -570,7 +570,7 @@ T.test("reload rechecks HOME exclusion even after a build succeeded", function()
 end)
 
 T.test("a note with a line over MAX_LINE is counted in skipped once", function()
-  local inline = require("rustim.notes.inline")
+  local inline = require("kest.notes.inline")
   local long = string.rep("x", inline.MAX_LINE + 1)
   local ix, root = built({ ["long.md"] = long .. "\n[[other]]\n", ["other.md"] = "b\n" })
   T.eq(ix.skipped, 1)
@@ -604,7 +604,7 @@ T.test("rename updates a wikilink on a line longer than 4096 bytes (A1)", functi
   })
   local ix = index.new(root, "obsidian")
   T.eq(build(ix), 1)
-  local R = require("rustim.notes.rename")
+  local R = require("kest.notes.rename")
   local res = R.apply(ix, assert(R.plan(ix, { kind = "note", from = "b.md", to = "c.md" })))
   T.eq(res.failed, {})
   local content = io.open(root .. "/a.md"):read("*a")
@@ -662,7 +662,7 @@ end)
 
 T.test("a file that cannot be read is counted as unindexed once", function()
   local ix, root = built({ ["a.md"] = "a\n" })
-  local text = require("rustim.notes.text")
+  local text = require("kest.notes.text")
   local read = text.read
   text.read = function() return nil, "denied" end
   local ok, err = pcall(function()

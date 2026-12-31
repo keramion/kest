@@ -1,8 +1,8 @@
 local T = require("helpers")
-local flavor = require("rustim.notes.flavor")
-local index = require("rustim.notes.index")
-local inline = require("rustim.notes.inline")
-local complete = require("rustim.notes.complete")
+local flavor = require("kest.notes.flavor")
+local index = require("kest.notes.index")
+local inline = require("kest.notes.inline")
+local complete = require("kest.notes.complete")
 
 local obsidian = flavor.profiles.obsidian
 local gfm = flavor.profiles.gfm
@@ -465,7 +465,7 @@ end)
 
 -- Accepting a completion must give a link that reaches the chosen heading.
 T.test("completed heading with brackets or a pipe still resolves", function()
-  local resolve = require("rustim.notes.resolve")
+  local resolve = require("kest.notes.resolve")
   for _, heading in ipairs({ "Index [0]", "a | b" }) do
     local ix = index.new("/unused", "obsidian")
     ix:set("n.md", { "intro", "## " .. heading })

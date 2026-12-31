@@ -1,0 +1,69 @@
+*kest.txt*    kest — hardened Neovim distribution for Rust
+
+==============================================================================
+1. Identity                                                  *kest*
+                                                             *kest-identity*
+
+kest is a hardened, batteries-included Neovim distribution for Rust
+development. Just as Neovim builds on Vim with its own identity, kest builds
+on Neovim (requires Neovim >= 0.12.3) and presents its own CLI (`kest
+--version`, `kest -V1 -v`, `kest --help`), start screen, terminal/window
+title (showing `[remote] <file>` or `terminal` without exposing `user@host`),
+version command, and health check.
+
+Full documentation lives in `USERGUIDE.md` in your kest config directory.
+
+==============================================================================
+2. Commands                                                  *kest-commands*
+
+:KestVersion                                               *:KestVersion*
+    Show the kest version (from the `VERSION` file), base Neovim version,
+    LuaJIT version, platform, and config path.
+
+:KestIntro                                                 *:KestIntro*
+    Open the kest start screen in the current window.
+
+:checkhealth kest
+    Run kest's health check (version, Neovim >= 0.12.3, platform, trust
+    status, and Rust tool paths). Never executes tools in untrusted cwds.
+
+:Trust / :TrustFile / :Untrust / :TrustList
+    Manage trusted code roots (required before rust-analyzer, crates.nvim,
+    cargo run/test, or DAP launch).
+
+==============================================================================
+3. Markdown notes                                           *kest-notes*
+
+Markdown files are linked, checked and rendered in place, as Obsidian or as
+GitHub Markdown. A vault is the nearest parent folder with `.obsidian`,
+`.git`, `.jj` or `.github`; `.obsidian` wins even when it is further up.
+`KEST_NOTES_VAULT` or `vim.g.kest_notes.vault` names one to use from
+anywhere; a nested repository inside it without `.obsidian` does not split it.
+
+:Notes [command]                                                   *:Notes*
+    Commands: switcher (default), new, daily [offset], search, backlinks,
+    tags, properties, rename, template, checkbox, render, flavor [name],
+    refresh.
+
+Keys: <leader>no open, nn new, nd daily, ns search; in Markdown buffers
+nb backlinks, nt tags, nr rename, ni template, nx checkbox, nv rendering,
+nf flavor, and gd, K, gx on links.
+
+Turn everything off with `vim.g.kest_notes = false` before setup.
+See USERGUIDE.md section 10c.
+
+==============================================================================
+4. Environment variables                                     *kest-env*
+
+kest accepts `KEST_*` environment variables and falls back to the
+corresponding `NVIM_*` variable when the `KEST_*` variable is unset. If both
+are set, `KEST_*` wins (never unioned; setting `KEST_TRUSTED_ROOTS=""`
+clears env roots even if `NVIM_TRUSTED_ROOTS` is set).
+
+  KEST_TRUECOLOR      (fallback: NVIM_TRUECOLOR)      1 / 0
+  KEST_NERD_FONT      (fallback: NVIM_NERD_FONT)      1 / 0
+  KEST_CLIPBOARD      (fallback: NVIM_CLIPBOARD)      osc52 / system
+  KEST_TRUSTED_ROOTS  (fallback: NVIM_TRUSTED_ROOTS)  colon-separated roots
+  KEST_NOTES_VAULT    (no fallback)                   folder of notes
+
+ vim:tw=78:ts=8:ft=help:norl:

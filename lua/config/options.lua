@@ -21,7 +21,7 @@ o.showmode = false
 o.winborder = require("config.platform").border() -- "single" on Linux VT / non-UTF-8 locale
 o.title = true
 o.titlestring = "%{v:lua.require('config.identity').title()}"
-vim.opt.shortmess:append("I") -- suppress built-in Neovim intro; startscreen.lua shows rustim's
+vim.opt.shortmess:append("I") -- suppress built-in Neovim intro; startscreen.lua shows kest's
 
 -- Editing
 o.expandtab = true

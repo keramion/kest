@@ -1,5 +1,5 @@
 local T = require("helpers")
-local flavor = require("rustim.notes.flavor")
+local flavor = require("kest.notes.flavor")
 
 T.test("profiles match contract flags", function()
   T.eq(flavor.profiles.obsidian, {

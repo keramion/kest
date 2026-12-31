@@ -1,5 +1,5 @@
 local T = require("helpers")
-local inline = require("rustim.notes.inline")
+local inline = require("kest.notes.inline")
 -- Code spans are the same in every flavor.
 local profile = {}
 
@@ -264,7 +264,7 @@ T.test("emphasis delimiters around a bare URL are not part of it", function()
   end
 end)
 
-local flavor = require("rustim.notes.flavor")
+local flavor = require("kest.notes.flavor")
 
 local function obs(line)
   return inline.scan(line, flavor.profiles.obsidian)
@@ -505,7 +505,7 @@ T.test("the comment that opens first swallows the other kind", function()
   T.eq(kinds("%% <!-- %% #t -->"), { "comment", "tag" })
 end)
 
-local obs = require("rustim.notes.flavor").profiles.obsidian
+local obs = require("kest.notes.flavor").profiles.obsidian
 
 -- Overlapping URL spans confuse resolvers, renderers and highlighters on redirect and archive URLs.
 T.test("inline.scan does not emit nested overlapping url spans", function()

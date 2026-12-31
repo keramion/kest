@@ -49,7 +49,7 @@ return {
       end
 
       local function remote_changed_badge()
-        local st = vim.b.rustim_remote_changed
+        local st = vim.b.kest_remote_changed
         if type(st) ~= "string" or st == "" then return "" end
         return "REMOTE:" .. st:upper()
       end
@@ -112,7 +112,7 @@ return {
         { "<leader>u", group = "UI" },
         { "<leader>x", group = "Quickfix / Loclist" },
       }
-      if vim.g.rustim_notes ~= false then
+      if vim.g.kest_notes ~= false then
         table.insert(spec, 6, { "<leader>n", group = "Notes" })
       end
       if vim.g.have_nerd_font ~= false then

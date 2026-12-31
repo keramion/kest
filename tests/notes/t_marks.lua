@@ -1,7 +1,7 @@
 local T = require("helpers")
-local flavor = require("rustim.notes.flavor")
-local marks = require("rustim.notes.marks")
-local parse = require("rustim.notes.parse")
+local flavor = require("kest.notes.flavor")
+local marks = require("kest.notes.marks")
+local parse = require("kest.notes.parse")
 
 local obsidian = flavor.get("obsidian")
 
@@ -19,10 +19,10 @@ local function paint(s, e, group, row)
 end
 
 local function label(col, text)
-  return { 0, col, { virt_text = { { text, "RustimNotesLink" } }, virt_text_pos = "inline" } }
+  return { 0, col, { virt_text = { { text, "KestNotesLink" } }, virt_text_pos = "inline" } }
 end
 
-local LINK, TAG, MARK = "RustimNotesLink", "RustimNotesTag", "RustimNotesMark"
+local LINK, TAG, MARK = "KestNotesLink", "KestNotesTag", "KestNotesMark"
 
 local function case(name, line, expected, profile, opts)
   T.test(name, function()
@@ -69,7 +69,7 @@ T.test("only rows in [first,last) are marked, on any text block", function()
   local got = marks.compute(lines, parse.lines(lines, obsidian), 1, 3, obsidian, { nerd = false, width = 80 })
   T.eq(got, {
     hide(0, 2, 1),
-    paint(2, 5, "RustimNotesH1", 1),
+    paint(2, 5, "KestNotesH1", 1),
     hide(2, 3, 1),
     hide(4, 5, 1),
     hide(2, 3, 2),
@@ -85,19 +85,19 @@ local function inline_text(col, text, group)
   return { 0, col, { virt_text = { { text, group } }, virt_text_pos = "inline" } }
 end
 
-local RULE, QUOTE, TASK = "RustimNotesRule", "RustimNotesQuote", "RustimNotesTask"
+local RULE, QUOTE, TASK = "KestNotesRule", "KestNotesQuote", "KestNotesTask"
 local nerd = { nerd = true, width = 4 }
 local narrow = { nerd = false, width = 4 }
 
 for level = 1, 6 do
   case("heading " .. level, ("#"):rep(level) .. " T", {
     hide(0, level + 1),
-    paint(level + 1, level + 2, "RustimNotesH" .. level),
+    paint(level + 1, level + 2, "KestNotesH" .. level),
   })
 end
 case("heading hides closing hashes", "  ## a ##", {
   hide(2, 5),
-  paint(5, 6, "RustimNotesH2"),
+  paint(5, 6, "KestNotesH2"),
   hide(6, 9),
 })
 case("heading of closing hashes only", "# #", { hide(0, 1), hide(1, 3) })
@@ -105,7 +105,7 @@ case("empty heading", "##", { hide(0, 2) })
 case("seven hashes are text", "####### a", {})
 case("heading keeps inline marks", "# *a*", {
   hide(0, 2),
-  paint(2, 5, "RustimNotesH1"),
+  paint(2, 5, "KestNotesH1"),
   hide(2, 3),
   hide(4, 5),
 })
@@ -137,7 +137,7 @@ end)
 local function callout_marks(e, label_text, type)
   return {
     overlay(0, "|", QUOTE, 0, 1),
-    inline_text(2, label_text, "RustimNotesCallout" .. type),
+    inline_text(2, label_text, "KestNotesCallout" .. type),
     hide(2, e),
   }
 end
@@ -161,7 +161,7 @@ case("open %% hides the rest", "a %% b **c**", { hide(2, 12) })
 case("marks before an open %% stay", "*a* %% #t", { hide(0, 1), hide(2, 3), hide(4, 9) })
 case("open %% after a list marker", "- %% [x]", { hide(2, 8) })
 case("open %% after a checkbox", "- [ ] %% a", { overlay(2, "[ ]", TASK, 0, 5), hide(6, 10) })
-case("open %% in a heading", "# a %% b #", { hide(0, 2), paint(2, 4, "RustimNotesH1"), hide(4, 10) })
+case("open %% in a heading", "# a %% b #", { hide(0, 2), paint(2, 4, "KestNotesH1"), hide(4, 10) })
 case("open %% in a quote", "> a %% b", { overlay(0, "|", QUOTE, 0, 1), hide(4, 8) })
 case("a mid-line <!-- is not a comment", "a <!-- b *c*", { hide(9, 10), hide(11, 12) })
 case("%% is text in gfm", "a %% b", {}, flavor.get("gfm"))
@@ -398,7 +398,7 @@ T.test("wide-character task states are concealed with their whole brackets", fun
 end)
 
 T.test("shared cache matches uncached output and invalidates widths when nerd changes", function()
-  local inline = require("rustim.notes.inline")
+  local inline = require("kest.notes.inline")
   local lines = { "| h | i |", "|--:|---|", "| **b** | ![[Note]] |", "", "**x** ==%%y%%==" }
   local L = parse.lines(lines, obsidian)
   local cache = {}

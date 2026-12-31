@@ -1,13 +1,13 @@
 #!/bin/sh
-# rustim installer.
+# kest installer.
 #
 # What it does, in plain words:
 #   * Makes this checkout reachable as a Neovim config, by default under the
-#     name "rustim" (~/.config/rustim). Neovim picks a config by the
-#     NVIM_APPNAME variable, so rustim then lives next to any config you
+#     name "kest" (~/.config/kest). Neovim picks a config by the
+#     NVIM_APPNAME variable, so kest then lives next to any config you
 #     already have instead of replacing it.
-#   * Puts a small `rustim` launcher into ~/.local/bin. It starts Neovim with
-#     NVIM_APPNAME=rustim, so `rustim file.rs` opens rustim and plain `nvim`
+#   * Puts a small `kest` launcher into ~/.local/bin. It starts Neovim with
+#     NVIM_APPNAME=kest, so `kest file.rs` opens kest and plain `nvim`
 #     stays yours.
 #
 # What it never does:
@@ -21,8 +21,8 @@
 # yourself (Homebrew builds them from source on older Macs), fetch the
 # official upstream release binaries for your OS and CPU. Every file is
 # pinned by version and SHA-256 in deps.lock and is refused unless its hash
-# matches. They go to ~/.local/share/rustim/vendor and are used only by the
-# rustim command; your own `nvim` is not touched. Files already next to this
+# matches. They go to ~/.local/share/kest/vendor and are used only by the
+# kest command; your own `nvim` is not touched. Files already next to this
 # script in vendor/ (a release bundle, or downloaded by hand) are used
 # instead of the network, and checked the same way.
 #
@@ -45,7 +45,7 @@ SRC=$(cd -P -- "$(dirname -- "$0")" && pwd -P)
 
 CONFIG_HOME=${XDG_CONFIG_HOME:-$HOME/.config}
 BIN_DIR=$HOME/.local/bin
-APP=rustim            # the NVIM_APPNAME; also the config folder name
+APP=kest            # the NVIM_APPNAME; also the config folder name
 AS_DEFAULT=0          # 1: also become ~/.config/nvim (with backup)
 MODE_SET=0            # 1: --as-default or --isolated given explicitly
 COPY=0                # 1: copy the files instead of linking to the checkout
@@ -63,7 +63,7 @@ MIN_NVIM=0.12.3
 # ---------------------------------------------------------------------------
 
 say()  { printf '%s\n' "$*"; }
-warn() { printf 'rustim: %s\n' "$*" >&2; }
+warn() { printf 'kest: %s\n' "$*" >&2; }
 die()  { warn "$*"; exit 1; }
 
 # Run a command, or only show it in --dry-run mode. Every change to your
@@ -112,14 +112,14 @@ resolve_link_path() {
   esac
 }
 
-# True if $1 is a rustim checkout or unpacked release directory.
-is_rustim_tree() {
-  [ -d "$1" ] && [ -f "$1/init.lua" ] && [ -f "$1/bin/rustim" ] && [ -f "$1/deps.lock" ]
+# True if $1 is a kest checkout or unpacked release directory.
+is_kest_tree() {
+  [ -d "$1" ] && [ -f "$1/init.lua" ] && [ -f "$1/bin/kest" ] && [ -f "$1/deps.lock" ]
 }
 
-# True if $1 is an unpacked rustim release tree (not a git/jj checkout).
-is_rustim_release_tree() {
-  is_rustim_tree "$1" && [ ! -e "$1/.git" ] && [ ! -e "$1/.jj" ]
+# True if $1 is an unpacked kest release tree (not a git/jj checkout).
+is_kest_release_tree() {
+  is_kest_tree "$1" && [ ! -e "$1/.git" ] && [ ! -e "$1/.jj" ]
 }
 
 # True if dotted version $2 (new) is >= $1 (old), refusing downgrades or unknown versions.
@@ -130,11 +130,11 @@ can_upgrade_versions() {
   version_ge "$cu_new" "$cu_old"
 }
 
-# True if $1 is a symlink pointing to another rustim release or checkout tree.
-is_rustim_config_link() {
+# True if $1 is a symlink pointing to another kest release or checkout tree.
+is_kest_config_link() {
   [ -L "$1" ] || return 1
   rl_dir=$(resolve_link_path "$1") || return 1
-  is_rustim_tree "$rl_dir"
+  is_kest_tree "$rl_dir"
 }
 
 # Strip trailing slashes (preserving root "/") so PATH and --bin-dir comparisons
@@ -178,7 +178,7 @@ nvim_version_ok() {
   return 0
 }
 
-# Find the first `nvim` executable on PATH outside rustim's own $VENDOR/bin.
+# Find the first `nvim` executable on PATH outside kest's own $VENDOR/bin.
 find_system_nvim() {
   fsn_vendor_bin=$(strip_trailing_slashes "$VENDOR/bin")
   fsn_rest=$PATH:
@@ -196,38 +196,38 @@ find_system_nvim() {
   return 1
 }
 
-# True if $1 is a copied rustim config directory (not a symlink).
-is_rustim_copied_config() {
-  [ ! -L "$1" ] && is_rustim_tree "$1"
+# True if $1 is a copied kest config directory (not a symlink).
+is_kest_copied_config() {
+  [ ! -L "$1" ] && is_kest_tree "$1"
 }
 
-# True if $1 is a symlink pointing to bin/rustim inside any rustim tree.
-is_rustim_any_launcher() {
+# True if $1 is a symlink pointing to bin/kest inside any kest tree.
+is_kest_any_launcher() {
   [ -L "$1" ] || return 1
   rl_bin=$(resolve_link_path "$1") || return 1
   case $rl_bin in
-    */bin/rustim)
-      [ -x "$rl_bin" ] && is_rustim_tree "$(dirname -- "$(dirname -- "$rl_bin")")"
+    */bin/kest)
+      [ -x "$rl_bin" ] && is_kest_tree "$(dirname -- "$(dirname -- "$rl_bin")")"
       ;;
     *) return 1 ;;
   esac
 }
 
-# True if $1 is a symlink pointing to bin/rustim inside an upgradeable rustim release tree.
-is_rustim_launcher_link() {
+# True if $1 is a symlink pointing to bin/kest inside an upgradeable kest release tree.
+is_kest_launcher_link() {
   [ -L "$1" ] || return 1
   rl_bin=$(resolve_link_path "$1") || return 1
   case $rl_bin in
-    */bin/rustim)
+    */bin/kest)
       rl_tree=$(dirname -- "$(dirname -- "$rl_bin")")
-      is_rustim_release_tree "$rl_tree" &&
+      is_kest_release_tree "$rl_tree" &&
         can_upgrade_versions "$(tree_version "$rl_tree")" "$(tree_version "$SRC")"
       ;;
     *) return 1 ;;
   esac
 }
 
-# Short version label for a rustim tree (from VERSION, else release dir name).
+# Short version label for a kest tree (from VERSION, else release dir name).
 tree_version() {
   tv_ver= tv_cr=$(printf '\r')
   if [ -r "$1/VERSION" ]; then
@@ -236,7 +236,7 @@ tree_version() {
   fi
   if [ -z "$tv_ver" ]; then
     tv_base=$(basename -- "$1")
-    tv_ver=$(printf '%s\n' "$tv_base" | sed -n 's/^rustim-\(v[0-9][0-9.]*\).*/\1/p')
+    tv_ver=$(printf '%s\n' "$tv_base" | sed -n 's/^kest-\(v[0-9][0-9.]*\).*/\1/p')
   fi
   case $tv_ver in
     ''|*[!A-Za-z0-9._+-]*) printf '%s\n' "$1" ;;
@@ -290,22 +290,22 @@ case $BIN_DIR in
   *) die "--bin-dir must be an absolute path, got: $BIN_DIR" ;;
 esac
 
-# Sanity check: are we really next to a rustim checkout?
+# Sanity check: are we really next to a kest checkout?
 [ -f "$SRC/init.lua" ] && [ -d "$SRC/lua/config" ] ||
-  die "$SRC does not look like a rustim checkout (no init.lua / lua/config)"
+  die "$SRC does not look like a kest checkout (no init.lua / lua/config)"
 
 DEST=$CONFIG_HOME/$APP
 DEFAULT_DEST=$CONFIG_HOME/nvim
-LAUNCHER=$BIN_DIR/rustim
+LAUNCHER=$BIN_DIR/kest
 # The launcher links into the checkout, or into the copy with --copy, so that
 # a copy keeps working after the checkout is gone.
-LAUNCHER_TARGET=$SRC/bin/rustim
-[ "$COPY" = 1 ] && LAUNCHER_TARGET=$DEST/bin/rustim
+LAUNCHER_TARGET=$SRC/bin/kest
+[ "$COPY" = 1 ] && LAUNCHER_TARGET=$DEST/bin/kest
 
 # Prebuilt binaries live apart from the config, so the config can stay a
-# plain link to the checkout. bin/rustim looks in the same place.
+# plain link to the checkout. bin/kest looks in the same place.
 VENDOR=${XDG_DATA_HOME:-$HOME/.local/share}/$APP/vendor
-VENDOR_MARK=$VENDOR/.rustim-vendor   # proves the folder is ours to replace
+VENDOR_MARK=$VENDOR/.kest-vendor   # proves the folder is ours to replace
 LOCK=$SRC/deps.lock
 
 # ---------------------------------------------------------------------------
@@ -509,12 +509,12 @@ check_configs() {
   ck_has_default=0
   if is_our_link "$DEST"; then
     say "ok: config $DEST -> $SRC"
-  elif is_rustim_config_link "$DEST"; then
-    say "ok: config $DEST -> $(resolve_link_path "$DEST") (other rustim tree)"
-  elif is_rustim_copied_config "$DEST"; then
-    say "ok: config $DEST (copied rustim tree)"
+  elif is_kest_config_link "$DEST"; then
+    say "ok: config $DEST -> $(resolve_link_path "$DEST") (other kest tree)"
+  elif is_kest_copied_config "$DEST"; then
+    say "ok: config $DEST (copied kest tree)"
   elif [ -e "$DEST" ] || [ -L "$DEST" ]; then
-    say "fail: config $DEST exists, but is broken or not a rustim tree"
+    say "fail: config $DEST exists, but is broken or not a kest tree"
     ck_fail=1
   else
     say "fail: config $DEST is missing (run ./install.sh)"
@@ -522,17 +522,17 @@ check_configs() {
   fi
 
   if is_our_link "$DEFAULT_DEST"; then
-    say "ok: default config $DEFAULT_DEST -> $SRC (plain nvim runs rustim)"
+    say "ok: default config $DEFAULT_DEST -> $SRC (plain nvim runs kest)"
     ck_has_default=1
-  elif is_rustim_config_link "$DEFAULT_DEST"; then
-    say "ok: default config $DEFAULT_DEST -> $(resolve_link_path "$DEFAULT_DEST") (plain nvim runs rustim)"
+  elif is_kest_config_link "$DEFAULT_DEST"; then
+    say "ok: default config $DEFAULT_DEST -> $(resolve_link_path "$DEFAULT_DEST") (plain nvim runs kest)"
     ck_has_default=1
-  elif is_rustim_copied_config "$DEFAULT_DEST"; then
-    say "ok: default config $DEFAULT_DEST (copied rustim tree; plain nvim runs rustim)"
+  elif is_kest_copied_config "$DEFAULT_DEST"; then
+    say "ok: default config $DEFAULT_DEST (copied kest tree; plain nvim runs kest)"
     ck_has_default=1
   elif [ -e "$DEFAULT_DEST" ] || [ -L "$DEFAULT_DEST" ]; then
     if [ "$AS_DEFAULT" = 1 ]; then
-      say "fail: default config $DEFAULT_DEST is not rustim (run ./install.sh --as-default)"
+      say "fail: default config $DEFAULT_DEST is not kest (run ./install.sh --as-default)"
       ck_fail=1
     else
       say "info: default config $DEFAULT_DEST is a separate setup (isolated mode)"
@@ -550,16 +550,16 @@ check_configs() {
 check_launcher_and_path() {
   if [ -L "$LAUNCHER" ] && [ "$(link_target "$LAUNCHER")" = "$LAUNCHER_TARGET" ] && [ -x "$LAUNCHER" ]; then
     say "ok: launcher $LAUNCHER -> $LAUNCHER_TARGET"
-  elif is_rustim_any_launcher "$LAUNCHER"; then
+  elif is_kest_any_launcher "$LAUNCHER"; then
     say "ok: launcher $LAUNCHER -> $(link_target "$LAUNCHER")"
   elif [ -L "$LAUNCHER" ]; then
     say "fail: launcher $LAUNCHER -> $(link_target "$LAUNCHER") is broken or foreign"
     ck_fail=1
   elif [ -d "$LAUNCHER" ]; then
-    say "fail: $LAUNCHER is a directory, not the rustim launcher"
+    say "fail: $LAUNCHER is a directory, not the kest launcher"
     ck_fail=1
   elif [ -x "$LAUNCHER" ]; then
-    say "fail: $LAUNCHER exists and is not the rustim launcher"
+    say "fail: $LAUNCHER exists and is not the kest launcher"
     ck_fail=1
   elif [ -e "$LAUNCHER" ]; then
     say "fail: $LAUNCHER exists and is not executable"
@@ -571,9 +571,9 @@ check_launcher_and_path() {
 
   if path_contains_dir "$BIN_DIR"; then
     say "ok: $BIN_DIR is in PATH"
-    ck_found=$(command -v rustim 2>/dev/null || true)
+    ck_found=$(command -v kest 2>/dev/null || true)
     if [ -n "$ck_found" ] && [ "$ck_found" != "$LAUNCHER" ]; then
-      say "warn: 'rustim' on PATH resolves to $ck_found instead of $LAUNCHER"
+      say "warn: 'kest' on PATH resolves to $ck_found instead of $LAUNCHER"
     fi
   else
     say "fail: $BIN_DIR is not in PATH (add: export PATH=\"$BIN_DIR:\$PATH\")"
@@ -584,28 +584,28 @@ check_launcher_and_path() {
 check_editor() {
   ck_ed=${EDITOR:-}
   if [ -z "$ck_ed" ]; then
-    say "info: EDITOR is unset (set EDITOR=rustim, or use --as-default with EDITOR=nvim)"
+    say "info: EDITOR is unset (set EDITOR=kest, or use --as-default with EDITOR=nvim)"
     return 0
   fi
   ck_ed_base=$(basename -- "$ck_ed")
   case $ck_ed_base in
     nvim)
       if [ "$ck_has_default" = 1 ]; then
-        say "ok: EDITOR=$ck_ed (uses $DEFAULT_DEST -> rustim)"
+        say "ok: EDITOR=$ck_ed (uses $DEFAULT_DEST -> kest)"
       else
-        say "warn: EDITOR=$ck_ed opens vanilla nvim because $DEFAULT_DEST is not linked to rustim (use --as-default or set EDITOR=rustim)"
+        say "warn: EDITOR=$ck_ed opens vanilla nvim because $DEFAULT_DEST is not linked to kest (use --as-default or set EDITOR=kest)"
       fi
       ;;
     vim|vi)
-      say "warn: EDITOR=$ck_ed does not launch Neovim (set EDITOR=rustim, or EDITOR=nvim with --as-default)" ;;
-    rustim)
+      say "warn: EDITOR=$ck_ed does not launch Neovim (set EDITOR=kest, or EDITOR=nvim with --as-default)" ;;
+    kest)
       say "ok: EDITOR=$ck_ed" ;;
     *)
       say "info: EDITOR=$ck_ed" ;;
   esac
 }
 
-# Check mode (--check / `rustim doctor`): read-only, zero side effects.
+# Check mode (--check / `kest doctor`): read-only, zero side effects.
 run_check() {
   ck_fail=0
   check_nvim
@@ -635,9 +635,9 @@ prompt_setup_mode() {
   wz_def=1
   [ "$AS_DEFAULT" = 1 ] && wz_def=2
   say ""
-  say "rustim setup mode:"
-  say "  1) Isolated ($DEST only; start with \`rustim\`)"
-  say "  2) Also default \`nvim\` ($DEFAULT_DEST -> rustim; backs up existing config)"
+  say "kest setup mode:"
+  say "  1) Isolated ($DEST only; start with \`kest\`)"
+  say "  2) Also default \`nvim\` ($DEFAULT_DEST -> kest; backs up existing config)"
   printf 'Choose [1/2] (default %s): ' "$wz_def"
   IFS= read -r wz_choice || wz_choice=$wz_def
   [ -n "$wz_choice" ] || wz_choice=$wz_def
@@ -674,8 +674,8 @@ if [ "$UNINSTALL" = 1 ]; then
   else set -- "$DEST" "$LAUNCHER"; fi
   for p in "$@"; do
     if is_our_link "$p" || { [ "$p" = "$LAUNCHER" ] && [ -L "$p" ] &&
-         { [ "$(link_target "$p")" = "$SRC/bin/rustim" ] ||
-           [ "$(link_target "$p")" = "$DEST/bin/rustim" ]; }; }; then
+         { [ "$(link_target "$p")" = "$SRC/bin/kest" ] ||
+           [ "$(link_target "$p")" = "$DEST/bin/kest" ]; }; }; then
       run rm -- "$p"
       did "removed $p" "would remove $p"
     elif [ -e "$p" ] || [ -L "$p" ]; then
@@ -708,12 +708,12 @@ prompt_setup_mode
 # ---------------------------------------------------------------------------
 
 if [ "$PREBUILT" = 1 ]; then
-  : # rustim brings its own Neovim; the one on PATH does not matter.
+  : # kest brings its own Neovim; the one on PATH does not matter.
 elif command -v nvim >/dev/null 2>&1; then
   # First line looks like "NVIM v0.13.0" (maybe with a "-dev" suffix).
   if ! nvim_version_ok "$(command -v nvim)"; then
     have=$(nvim_version_of "$(command -v nvim)")
-    die "Neovim $have is too old; rustim needs $MIN_NVIM or newer (or use --prebuilt)"
+    die "Neovim $have is too old; kest needs $MIN_NVIM or newer (or use --prebuilt)"
   fi
 else
   warn "nvim is not on PATH; installing anyway, but you need Neovim >= $MIN_NVIM (or use --prebuilt)"
@@ -732,7 +732,7 @@ place_config() {
     return 0
   fi
 
-  if is_rustim_config_link "$dest"; then
+  if is_kest_config_link "$dest"; then
     old_dir=$(resolve_link_path "$dest")
     if [ -e "$old_dir/.git" ] || [ -e "$old_dir/.jj" ]; then
       die "$dest points at a checkout ($old_dir). Run 'git pull' in $old_dir, or move the link away first."
@@ -798,12 +798,12 @@ place_config "$DEST" no-backup
 
 if [ -L "$LAUNCHER" ] && [ "$(link_target "$LAUNCHER")" = "$LAUNCHER_TARGET" ]; then
   say "ok: $LAUNCHER already installed"
-elif is_rustim_launcher_link "$LAUNCHER"; then
+elif is_kest_launcher_link "$LAUNCHER"; then
   run rm -- "$LAUNCHER"
   run ln -s -- "$LAUNCHER_TARGET" "$LAUNCHER"
   did "upgraded $LAUNCHER -> $LAUNCHER_TARGET" "would upgrade $LAUNCHER -> $LAUNCHER_TARGET"
 elif [ -e "$LAUNCHER" ] || [ -L "$LAUNCHER" ]; then
-  warn "$LAUNCHER exists and is not ours; skipped. Start rustim with" \
+  warn "$LAUNCHER exists and is not ours; skipped. Start kest with" \
        "NVIM_APPNAME=$APP nvim instead."
 else
   run mkdir -p -- "$BIN_DIR"
@@ -811,7 +811,7 @@ else
   did "linked $LAUNCHER" "would link $LAUNCHER -> $LAUNCHER_TARGET"
   case :$PATH: in
     *:"$BIN_DIR":*) ;;
-    *) path_contains_dir "$BIN_DIR" || warn "$BIN_DIR is not on your PATH; add it to use the rustim command" ;;
+    *) path_contains_dir "$BIN_DIR" || warn "$BIN_DIR is not on your PATH; add it to use the kest command" ;;
   esac
 fi
 
@@ -820,11 +820,11 @@ if [ "$DRY" = 1 ]; then
   say "Dry run: nothing was changed. Run it again without --dry-run to install."
   exit 0
 fi
-say "Done. Start it with:  rustim"
+say "Done. Start it with:  kest"
 if [ "$AS_DEFAULT" = 1 ]; then
   if [ "$PREBUILT" = 1 ]; then
     say "       Plain \`nvim\` also reads this config, but it is your own nvim"
-    say "       (if any), not the prebuilt one; use \`rustim\` for that."
+    say "       (if any), not the prebuilt one; use \`kest\` for that."
   else
     say "       or plain:       nvim"
   fi
