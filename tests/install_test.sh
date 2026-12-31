@@ -1,6 +1,6 @@
 #!/bin/sh
 # Sandboxed shell tests for install.sh (--check, --wizard, --isolated,
-# --as-default, --bin-dir, trailing slashes) and `rustim doctor`.
+# --as-default, --bin-dir, trailing slashes) and `kest doctor`.
 set -eu
 
 REPO=$(cd -P -- "$(dirname -- "$0")/.." && pwd -P)
@@ -41,31 +41,31 @@ env HOME="$T/h2" XDG_CONFIG_HOME="$T/h2/.config" XDG_DATA_HOME="$T/h2/.local/sha
   "$REPO/install.sh" --isolated --bin-dir "$T/custom/bin/" >/dev/null
 # Verify trailing slashes on both --bin-dir and PATH entries normalize cleanly.
 out2=$(env HOME="$T/h2" XDG_CONFIG_HOME="$T/h2/.config" XDG_DATA_HOME="$T/h2/.local/share" \
-  PATH="$T/custom/bin/:$T/sysbin:/usr/bin:/bin" EDITOR=rustim \
-  "$T/custom/bin/rustim" doctor)
+  PATH="$T/custom/bin/:$T/sysbin:/usr/bin:/bin" EDITOR=kest \
+  "$T/custom/bin/kest" doctor)
 printf '%s\n' "$out2" | grep -q "ok: $T/custom/bin is in PATH"
 assert_fail env HOME="$T/h2" XDG_CONFIG_HOME="$T/h2/.config" XDG_DATA_HOME="$T/h2/.local/share" \
   PATH="$T/custom/bin:$T/sysbin:/usr/bin:/bin" EDITOR=nvim \
-  "$T/custom/bin/rustim" doctor --as-default >/dev/null
+  "$T/custom/bin/kest" doctor --as-default >/dev/null
 
 echo "3. Vendored nvim + no system nvim: doctor must NOT claim system nvim exists"
-mkdir -p "$T/tools" "$T/h2/.local/share/rustim/vendor/bin"
+mkdir -p "$T/tools" "$T/h2/.local/share/kest/vendor/bin"
 for t in awk basename cat chmod cp dirname grep ln mkdir mktemp mv printf readlink rm sed test tr uname; do
   tp=$(command -v "$t" 2>/dev/null || true)
   [ -n "$tp" ] && [ ! -e "$T/tools/$t" ] && ln -s "$tp" "$T/tools/$t"
 done
-cp "$T/sysbin/nvim" "$T/h2/.local/share/rustim/vendor/bin/nvim"
-: > "$T/h2/.local/share/rustim/vendor/.rustim-vendor"
+cp "$T/sysbin/nvim" "$T/h2/.local/share/kest/vendor/bin/nvim"
+: > "$T/h2/.local/share/kest/vendor/.kest-vendor"
 out3=$(env HOME="$T/h2" XDG_CONFIG_HOME="$T/h2/.config" XDG_DATA_HOME="$T/h2/.local/share" \
-  PATH="$T/custom/bin:$T/tools" EDITOR=rustim \
-  "$T/custom/bin/rustim" doctor)
+  PATH="$T/custom/bin:$T/tools" EDITOR=kest \
+  "$T/custom/bin/kest" doctor)
 printf '%s\n' "$out3" | grep -q "ok: vendored nvim 0.13.0"
 if printf '%s\n' "$out3" | grep -q "system nvim"; then
   echo "FAIL: vendored nvim leaked as system nvim:"; printf '%s\n' "$out3"; exit 1
 fi
 
 echo "4. Launcher is a directory -> fail cleanly"
-mkdir -p "$T/hdir/.config" "$T/hdir/.local/bin/rustim"
+mkdir -p "$T/hdir/.config" "$T/hdir/.local/bin/kest"
 assert_fail env HOME="$T/hdir" XDG_CONFIG_HOME="$T/hdir/.config" XDG_DATA_HOME="$T/hdir/.local/share" \
   PATH="$T/hdir/.local/bin:$T/sysbin:/usr/bin:/bin" \
   "$REPO/install.sh" --check > "$T/out4"
@@ -80,6 +80,6 @@ env HOME="$T/h2" XDG_CONFIG_HOME="$T/h2/.config" XDG_DATA_HOME="$T/h2/.local/sha
   "$REPO/install.sh" --as-default --bin-dir "$T/custom/bin" >/dev/null
 env HOME="$T/h2" XDG_CONFIG_HOME="$T/h2/.config" XDG_DATA_HOME="$T/h2/.local/share" \
   PATH="$T/custom/bin:$T/sysbin:/usr/bin:/bin" EDITOR=nvim \
-  "$T/custom/bin/rustim" doctor --as-default >/dev/null
+  "$T/custom/bin/kest" doctor --as-default >/dev/null
 
 echo "ALL_INSTALL_TESTS_PASSED"

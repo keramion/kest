@@ -1,8 +1,8 @@
--- Safe URL opening and task-checkbox toggling for rustim notes.
-local flavor = require("rustim.notes.flavor")
+-- Safe URL opening and task-checkbox toggling for kest notes.
+local flavor = require("kest.notes.flavor")
 local fsops = require("config.fsops")
-local parse = require("rustim.notes.parse")
-local vault = require("rustim.notes.vault")
+local parse = require("kest.notes.parse")
+local vault = require("kest.notes.vault")
 
 local M = {}
 
@@ -119,7 +119,7 @@ function M.toggle_task(buf, row, profile)
     return
   end
 
-  local src = require("rustim.notes.text").strip_cr(raw)
+  local src = require("kest.notes.text").strip_cr(raw)
   local line = src[row + 1]
 
   -- Parse the whole buffer so frontmatter, fences, and multi-line comments match the note.

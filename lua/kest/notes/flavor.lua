@@ -1,6 +1,6 @@
--- Flavor profiles, root detection, and GitHub-style heading anchors for rustim notes.
-local roots = require("rustim.notes.roots")
-local text = require("rustim.notes.text")
+-- Flavor profiles, root detection, and GitHub-style heading anchors for kest notes.
+local roots = require("kest.notes.roots")
+local text = require("kest.notes.text")
 
 local uv = vim.uv
 local M = {}

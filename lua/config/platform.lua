@@ -19,13 +19,13 @@ local function env(name)
   return (v ~= nil and v ~= "") and v or nil
 end
 
---- Read a RUSTIM_* env var first, falling back to NVIM_* when unset/empty.
---- If both are set, RUSTIM_* wins.
----@param rustim_name string
+--- Read a KEST_* env var first, falling back to NVIM_* when unset/empty.
+--- If both are set, KEST_* wins.
+---@param kest_name string
 ---@param nvim_name string
 ---@return string|nil
-function M.env_pref(rustim_name, nvim_name)
-  return env(rustim_name) or env(nvim_name)
+function M.env_pref(kest_name, nvim_name)
+  return env(kest_name) or env(nvim_name)
 end
 
 --- Split a path list from an env var using the OS list separator.
@@ -131,7 +131,7 @@ M.in_tmux = env("TMUX") ~= nil
 --- disable that detection, so we only set it when the user asks.
 ---@return boolean|nil
 function M.truecolor_override()
-  local v = M.env_pref("RUSTIM_TRUECOLOR", "NVIM_TRUECOLOR")
+  local v = M.env_pref("KEST_TRUECOLOR", "NVIM_TRUECOLOR")
   if v == nil then return nil end
   return v ~= "0" and v:lower() ~= "false"
 end
@@ -214,7 +214,7 @@ end
 --- symbols; else on only if a Nerd Font is installed, and on when that cannot be checked (SSH).
 ---@return boolean
 function M.nerd_font()
-  local v = M.env_pref("RUSTIM_NERD_FONT", "NVIM_NERD_FONT")
+  local v = M.env_pref("KEST_NERD_FONT", "NVIM_NERD_FONT")
   if v ~= nil then return v ~= "0" and v:lower() ~= "false" end
   local term = env("TERM") or ""
   if term == "linux" or term:match("^vt%d") or term == "dumb" then return false end
@@ -248,7 +248,7 @@ end
 --- "+p" pastes what was last yanked in this Nvim instead.
 ---@return table|nil value for vim.g.clipboard, nil = keep Nvim's default
 function M.clipboard()
-  local mode = M.env_pref("RUSTIM_CLIPBOARD", "NVIM_CLIPBOARD") -- "osc52" | "system" to force
+  local mode = M.env_pref("KEST_CLIPBOARD", "NVIM_CLIPBOARD") -- "osc52" | "system" to force
   if mode == "system" then return nil end
   -- Without SSH, Nvim >= 0.10 already falls back to OSC 52 when no local tool exists.
   -- Over SSH a local tool (xclip with a forwarded/stale DISPLAY) copies to the wrong machine.

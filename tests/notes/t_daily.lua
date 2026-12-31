@@ -1,5 +1,5 @@
 local T = require("helpers")
-local text = require("rustim.notes.text")
+local text = require("kest.notes.text")
 
 local uv = vim.uv
 
@@ -30,22 +30,22 @@ local function expected_date(offset)
 end
 
 local function with_clean_env(fn)
-  local orig_cfg = vim.g.rustim_notes
-  local orig_env = vim.env.RUSTIM_NOTES_VAULT
+  local orig_cfg = vim.g.kest_notes
+  local orig_env = vim.env.KEST_NOTES_VAULT
   local orig_notify = vim.notify
   local orig_select = vim.ui.select
   local orig_input = vim.ui.input
   local notes = {}
 
-  vim.g.rustim_notes = nil
-  vim.env.RUSTIM_NOTES_VAULT = nil
+  vim.g.kest_notes = nil
+  vim.env.KEST_NOTES_VAULT = nil
   vim.notify = function(msg, level)
     notes[#notes + 1] = { msg = tostring(msg), level = level }
   end
 
   local ok, err = pcall(fn, notes)
-  vim.g.rustim_notes = orig_cfg
-  vim.env.RUSTIM_NOTES_VAULT = orig_env
+  vim.g.kest_notes = orig_cfg
+  vim.env.KEST_NOTES_VAULT = orig_env
   vim.notify = orig_notify
   vim.ui.select = orig_select
   vim.ui.input = orig_input
@@ -70,7 +70,7 @@ local function symlink(target, link_path)
 end
 
 T.test("open creates daily notes with default root and YYYY-MM-DD format", function()
-  local daily = require("rustim.notes.daily")
+  local daily = require("kest.notes.daily")
   with_clean_env(function(notes)
     local root = T.vault({})
     local ctx = { root = root }
@@ -88,11 +88,11 @@ T.test("open creates daily notes with default root and YYYY-MM-DD format", funct
 end)
 
 T.test("open prefers configured vault over ctx.root", function()
-  local daily = require("rustim.notes.daily")
+  local daily = require("kest.notes.daily")
   with_clean_env(function()
     local cfg_root = T.vault({})
     local ctx_root = T.vault({})
-    vim.g.rustim_notes = { vault = cfg_root }
+    vim.g.kest_notes = { vault = cfg_root }
 
     daily.open({ root = ctx_root }, 0)
     local fname = expected_date(0) .. ".md"
@@ -102,7 +102,7 @@ T.test("open prefers configured vault over ctx.root", function()
 end)
 
 T.test("open uses obsidian daily-notes folder, format, and template", function()
-  local daily = require("rustim.notes.daily")
+  local daily = require("kest.notes.daily")
   with_clean_env(function(notes)
     local root = T.vault({
       [".obsidian/daily-notes.json"] = vim.json.encode({
@@ -127,7 +127,7 @@ T.test("open uses obsidian daily-notes folder, format, and template", function()
 end)
 
 T.test("open accepts template with explicit .md suffix", function()
-  local daily = require("rustim.notes.daily")
+  local daily = require("kest.notes.daily")
   with_clean_env(function(notes)
     local root = T.vault({
       [".obsidian/daily-notes.json"] = vim.json.encode({
@@ -144,7 +144,7 @@ T.test("open accepts template with explicit .md suffix", function()
 end)
 
 T.test("open reopens existing daily note without overwriting", function()
-  local daily = require("rustim.notes.daily")
+  local daily = require("kest.notes.daily")
   with_clean_env(function(notes)
     local day_str = expected_date(0)
     local rel = "daily/" .. day_str .. ".md"
@@ -174,7 +174,7 @@ T.test("open reopens existing daily note without overwriting", function()
 end)
 
 T.test("open with bad format notifies and creates nothing", function()
-  local daily = require("rustim.notes.daily")
+  local daily = require("kest.notes.daily")
   for _, fmt in ipairs({ "Do", "[unclosed", "YYYY-MM-DD Z" }) do
     with_clean_env(function(notes)
       local root = T.vault({
@@ -189,7 +189,7 @@ T.test("open with bad format notifies and creates nothing", function()
 end)
 
 T.test("open resists hostile folder, format, and template settings", function()
-  local daily = require("rustim.notes.daily")
+  local daily = require("kest.notes.daily")
 
   -- Hostile folders targeting hidden dirs must notify and create nothing.
   for _, folder in ipairs({ ".obsidian", ".hidden", "sub/.secret" }) do
@@ -204,7 +204,7 @@ T.test("open resists hostile folder, format, and template settings", function()
   end
 
   -- Hostile format literals trying path traversal, absolute path, empty name, or hidden target.
-  for _, fmt in ipairs({ "[../../escape]", "[/tmp/rustim_daily_abs]", "[.obsidian/pwn]", "[.hidden]", "[]" }) do
+  for _, fmt in ipairs({ "[../../escape]", "[/tmp/kest_daily_abs]", "[.obsidian/pwn]", "[.hidden]", "[]" }) do
     with_clean_env(function(notes)
       local root = T.vault({
         [".obsidian/daily-notes.json"] = vim.json.encode({ format = fmt }),
@@ -214,7 +214,7 @@ T.test("open resists hostile folder, format, and template settings", function()
       T.eq(list_all(root), { ".obsidian/daily-notes.json" }, "nothing written for: " .. fmt)
     end)
   end
-  T.eq(uv.fs_stat("/tmp/rustim_daily_abs.md"), nil)
+  T.eq(uv.fs_stat("/tmp/kest_daily_abs.md"), nil)
 
   -- Backticks in format must never be handed to a shell.
   with_clean_env(function()
@@ -284,7 +284,7 @@ T.test("open resists hostile folder, format, and template settings", function()
 end)
 
 T.test("insert_template picks a template, expands it, and inserts at cursor", function()
-  local daily = require("rustim.notes.daily")
+  local daily = require("kest.notes.daily")
   with_clean_env(function(notes)
     local outside = T.vault({ ["leak.md"] = "OUTSIDE\n" })
     local root = T.vault({
@@ -320,7 +320,7 @@ T.test("insert_template picks a template, expands it, and inserts at cursor", fu
 end)
 
 T.test("insert_template handles cancel, missing folder, hostile folder, and bad template", function()
-  local daily = require("rustim.notes.daily")
+  local daily = require("kest.notes.daily")
 
   -- Cancel leaves buffer unchanged.
   with_clean_env(function()
@@ -446,7 +446,7 @@ T.test("insert_template handles cancel, missing folder, hostile folder, and bad 
 end)
 
 T.test("open and insert_template explain when no vault is configured or detected", function()
-  local daily = require("rustim.notes.daily")
+  local daily = require("kest.notes.daily")
   with_clean_env(function(notes)
     local buf = make_buf({ "hello" })
     daily.open({}, 0)
@@ -464,7 +464,7 @@ end)
 
 -- A day offset is calendar arithmetic; carrying today's DST flag to a winter date turns 00:30 into the day before.
 T.test("daily offset across a DST change opens the right date", function()
-  local daily = require("rustim.notes.daily")
+  local daily = require("kest.notes.daily")
   local root = T.vault({})
   local old_tz, old_date = vim.env.TZ, os.date
   vim.env.TZ = "Europe/Berlin"
@@ -482,7 +482,7 @@ T.test("daily offset across a DST change opens the right date", function()
 end)
 
 T.test("daily and template never use a configured vault that is HOME", function()
-  local daily = require("rustim.notes.daily")
+  local daily = require("kest.notes.daily")
   with_clean_env(function(notes)
     local home = T.vault({
       [".obsidian/templates.json"] = vim.json.encode({ folder = "tpl" }),
@@ -491,7 +491,7 @@ T.test("daily and template never use a configured vault that is HOME", function(
     local other = T.vault({})
     local old_home = vim.env.HOME
     vim.env.HOME = home
-    vim.env.RUSTIM_NOTES_VAULT = home
+    vim.env.KEST_NOTES_VAULT = home
     local listed = false
     vim.ui.select = function() listed = true end
     local ok, err = pcall(function()
@@ -515,7 +515,7 @@ end)
 
 -- .github is writable for renames, but a vault setting must not steer daily notes into it.
 T.test("open refuses a date format that leads into a hidden folder", function()
-  local daily = require("rustim.notes.daily")
+  local daily = require("kest.notes.daily")
   with_clean_env(function(notes)
     local root = T.vault({
       [".obsidian/daily-notes.json"] = vim.json.encode({ format = "[.github/pwn]" }),
@@ -540,7 +540,7 @@ T.test("insert_template refuses a template that became a symlink after listing",
   end
   vim.notify = function() end
   local buf = vim.api.nvim_create_buf(true, false)
-  local ok, err = pcall(require("rustim.notes.daily").insert_template, { root = root, buf = buf })
+  local ok, err = pcall(require("kest.notes.daily").insert_template, { root = root, buf = buf })
   vim.ui.select, vim.notify = select, notify
   assert(ok, err)
   T.eq(vim.api.nvim_buf_get_lines(buf, 0, -1, false), { "" })
@@ -563,7 +563,7 @@ local function answer(choice, inputs)
 end
 
 T.test("new_from_template uses target_folder and target_prefix from the template", function()
-  local daily = require("rustim.notes.daily")
+  local daily = require("kest.notes.daily")
   with_clean_env(function(notes)
     local root = T.vault({
       [".obsidian/templates.json"] = TEMPLATES_JSON,
@@ -581,7 +581,7 @@ T.test("new_from_template uses target_folder and target_prefix from the template
 end)
 
 T.test("new_from_template lets the folder prompt override target_folder", function()
-  local daily = require("rustim.notes.daily")
+  local daily = require("kest.notes.daily")
   with_clean_env(function(notes)
     local source = "---\ntarget_folder: Projects\n---\n# {{title}}\n"
     local root = T.vault({
@@ -597,7 +597,7 @@ T.test("new_from_template lets the folder prompt override target_folder", functi
 end)
 
 T.test("new_from_template falls back to app.json, then to the current note's folder", function()
-  local daily = require("rustim.notes.daily")
+  local daily = require("kest.notes.daily")
   local app_folder = vim.json.encode({ newFileLocation = "folder", newFileFolderPath = "Inbox" })
   local app_root = vim.json.encode({ newFileLocation = "root" })
   for _, case in ipairs({
@@ -622,7 +622,7 @@ T.test("new_from_template falls back to app.json, then to the current note's fol
 end)
 
 T.test("new_from_template never overwrites an existing note", function()
-  local daily = require("rustim.notes.daily")
+  local daily = require("kest.notes.daily")
   with_clean_env(function(notes)
     local root = T.vault({
       [".obsidian/templates.json"] = TEMPLATES_JSON,
@@ -637,7 +637,7 @@ T.test("new_from_template never overwrites an existing note", function()
 end)
 
 T.test("new_from_template refuses folders that leave the vault or are hidden", function()
-  local daily = require("rustim.notes.daily")
+  local daily = require("kest.notes.daily")
   for _, folder in ipairs({ "../escape", ".obsidian", "link_out", "link_obs" }) do
     for _, via in ipairs({ "template", "prompt" }) do
       with_clean_env(function(notes)
@@ -661,7 +661,7 @@ T.test("new_from_template refuses folders that leave the vault or are hidden", f
 end)
 
 T.test("new_from_template creates nothing when a prompt is cancelled", function()
-  local daily = require("rustim.notes.daily")
+  local daily = require("kest.notes.daily")
   for _, case in ipairs({
     { name = "select", choice = nil, inputs = {}, prompts = 0 },
     { name = "folder", choice = "t.md", inputs = {}, prompts = 1 },

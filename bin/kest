@@ -1,31 +1,31 @@
 #!/bin/sh
-# rustim launcher.
+# kest launcher.
 #
-#   rustim [nvim arguments]   start Neovim with the rustim config
-#   rustim ssh <host> ...     open a shell on <host> inside rustim; files on
-#                             the remote machine open in your local rustim
+#   kest [nvim arguments]   start Neovim with the kest config
+#   kest ssh <host> ...     open a shell on <host> inside kest; files on
+#                             the remote machine open in your local kest
 #                             (see docs/REMOTE.md)
-#   rustim <subcommand> ...   any other bin/rustim-<subcommand> next to this file
+#   kest <subcommand> ...   any other bin/kest-<subcommand> next to this file
 #
-# Neovim chooses its config folder from NVIM_APPNAME. Setting it to "rustim"
-# makes Neovim read ~/.config/rustim and keep its plugins and state in
-# ~/.local/share/rustim and ~/.local/state/rustim, apart from a plain `nvim`.
-# If you installed with --as-default, `nvim` and `rustim` are the same thing.
+# Neovim chooses its config folder from NVIM_APPNAME. Setting it to "kest"
+# makes Neovim read ~/.config/kest and keep its plugins and state in
+# ~/.local/share/kest and ~/.local/state/kest, apart from a plain `nvim`.
+# If you installed with --as-default, `nvim` and `kest` are the same thing.
 
 set -eu
 
-: "${NVIM_APPNAME:=rustim}"
+: "${NVIM_APPNAME:=kest}"
 export NVIM_APPNAME
 
 # Remember the directory the launcher was invoked from before PATH is modified,
-# so `rustim doctor` checks the launcher's actual bin-dir automatically.
+# so `kest doctor` checks the launcher's actual bin-dir automatically.
 case $0 in
-  */*) RUSTIM_BIN_DIR=$(cd -- "$(dirname -- "$0")" && pwd) ;;
+  */*) KEST_BIN_DIR=$(cd -- "$(dirname -- "$0")" && pwd) ;;
   *)
-    rustim_resolved=$(command -v -- "$0" 2>/dev/null || true)
-    case $rustim_resolved in
-      */*) RUSTIM_BIN_DIR=$(cd -- "$(dirname -- "$rustim_resolved")" && pwd) ;;
-      *) RUSTIM_BIN_DIR= ;;
+    kest_resolved=$(command -v -- "$0" 2>/dev/null || true)
+    case $kest_resolved in
+      */*) KEST_BIN_DIR=$(cd -- "$(dirname -- "$kest_resolved")" && pwd) ;;
+      *) KEST_BIN_DIR= ;;
     esac
     ;;
 esac
@@ -43,41 +43,41 @@ here=$(cd -P -- "$(dirname -- "$self")" && pwd -P)
 
 # `install.sh --prebuilt` puts pinned, checksum-verified Neovim and tree-sitter
 # binaries here. They come first on PATH, for Neovim itself and for everything
-# it starts (nvim-treesitter runs `tree-sitter`), and for rustim-<subcommand>.
-# The folder name is fixed: it belongs to rustim, whatever NVIM_APPNAME says.
-vendor=${XDG_DATA_HOME:-$HOME/.local/share}/rustim/vendor
-if [ -f "$vendor/.rustim-vendor" ] && [ -d "$vendor/bin" ]; then
+# it starts (nvim-treesitter runs `tree-sitter`), and for kest-<subcommand>.
+# The folder name is fixed: it belongs to kest, whatever NVIM_APPNAME says.
+vendor=${XDG_DATA_HOME:-$HOME/.local/share}/kest/vendor
+if [ -f "$vendor/.kest-vendor" ] && [ -d "$vendor/bin" ]; then
   PATH=$vendor/bin:$PATH
   export PATH
-  RUSTIM_VENDOR=$vendor
-  export RUSTIM_VENDOR
+  KEST_VENDOR=$vendor
+  export KEST_VENDOR
 fi
 
-# Subcommands are separate scripts named rustim-<name>. Only plain lowercase
+# Subcommands are separate scripts named kest-<name>. Only plain lowercase
 # names are looked up, so an argument such as "../x" or "-c" is never treated
 # as a program to run; it is passed to Neovim as usual.
 if [ $# -gt 0 ]; then
   case $1 in
     *[!a-z]*|'') ;;
     *)
-      if [ -x "$here/rustim-$1" ]; then
+      if [ -x "$here/kest-$1" ]; then
         sub=$1; shift
-        export RUSTIM_BIN_DIR
-        exec "$here/rustim-$sub" "$@"
+        export KEST_BIN_DIR
+        exec "$here/kest-$sub" "$@"
       fi
       ;;
   esac
 fi
 
-# rustim's own identity. rustim runs on Neovim the way Neovim grew out of Vim,
+# kest's own identity. kest runs on Neovim the way Neovim grew out of Vim,
 # and it introduces itself the same way `nvim -V1 -v` does: its own name and
 # version first, then what it is built on. Only --version and --help are
 # rewritten; everything else goes to Neovim untouched.
 #
 # The version is read from the VERSION file at the top of the checkout or
 # release bundle. We never run git for it: a repository's git config can run
-# programs (core.fsmonitor), and rustim never runs code from a repository.
-rustim_version() {
+# programs (core.fsmonitor), and kest never runs code from a repository.
+kest_version() {
   ver= cr=$(printf '\r')
   [ -r "$here/../VERSION" ] && IFS= read -r ver < "$here/../VERSION" || :
   ver=${ver%"$cr"}   # a VERSION checked out with CRLF line endings
@@ -122,7 +122,7 @@ for a in "$@"; do
 done
 
 # Neovim itself prints the version or help, from the user's own arguments, so
-# an unknown option still fails as it does in nvim (`rustim --bogus -v` exits
+# an unknown option still fails as it does in nvim (`kest --bogus -v` exits
 # 1) and -V1 still gives the long version. Its output is read by the shell, so
 # it must never start a UI: --headless, no stdin, and a final :qa! in case our
 # scan above was wrong and Neovim would have opened the editor after all.
@@ -135,20 +135,20 @@ case $info in
     # The NVIM line stays as it is ("Based on NVIM v0.13.0"), so anyone who
     # needs the engine version still finds it.
     out=$(nvim_info "$@") || exit
-    printf 'rustim %s\n' "$(rustim_version)"
-    printf '%s\n' "$out" | sed -e '1s/^/Based on /' -e 's/"nvim -V1 -v"/"rustim -V1 -v"/'
+    printf 'kest %s\n' "$(kest_version)"
+    printf '%s\n' "$out" | sed -e '1s/^/Based on /' -e 's/"nvim -V1 -v"/"kest -V1 -v"/'
     exit 0
     ;;
   help)
     out=$(nvim_info "$@") || exit
     cat <<EOF
-rustim $(rustim_version), a Neovim distribution for Rust
+kest $(kest_version), a Neovim distribution for Rust
 
 Usage:
-  rustim [options] [file ...]
-  rustim doctor [--as-default] [--bin-dir DIR] check launcher, PATH and config setup
-  rustim ssh [user@]host[:port]     shell on host; \`redit file\` there opens it here
-  rustim edit [user@]host:/path ... edit remote files in this rustim
+  kest [options] [file ...]
+  kest doctor [--as-default] [--bin-dir DIR] check launcher, PATH and config setup
+  kest ssh [user@]host[:port]     shell on host; \`redit file\` there opens it here
+  kest edit [user@]host:/path ... edit remote files in this kest
 EOF
     printf '%s\n' "$out" | sed -e '/^Usage:$/d' -e '/^  nvim \[options\]/d'
     exit 0

@@ -5,14 +5,14 @@
 -- bookkeeping, but Neovim does not draw ephemeral inline virtual text, which the
 -- labels and the table padding depend on, and a provider must not set lasting
 -- extmarks while the screen is being drawn.
-local marks = require("rustim.notes.marks")
-local parse = require("rustim.notes.parse")
+local marks = require("kest.notes.marks")
+local parse = require("kest.notes.parse")
 
 local api = vim.api
 local M = {}
 
 local MAX_LINES = 20000
-local NS = api.nvim_create_namespace("rustim.notes.render")
+local NS = api.nvim_create_namespace("kest.notes.render")
 local CONCEAL = { conceallevel = 2, concealcursor = "" }
 -- The first byte of `mode()` in the Visual and Select modes.
 local SELECTING = { v = true, V = true, ["\22"] = true, s = true, S = true, ["\19"] = true }
@@ -370,7 +370,7 @@ end
 
 local function set_highlights()
   for name, link in pairs(GROUPS) do
-    api.nvim_set_hl(0, "RustimNotes" .. name, { link = link, default = true })
+    api.nvim_set_hl(0, "KestNotes" .. name, { link = link, default = true })
   end
 end
 
@@ -381,7 +381,7 @@ function M.setup()
   is_set_up = true
   set_highlights()
 
-  local group = api.nvim_create_augroup("rustim.notes.render", { clear = true })
+  local group = api.nvim_create_augroup("kest.notes.render", { clear = true })
   api.nvim_create_autocmd("ColorScheme", { group = group, callback = set_highlights })
   api.nvim_create_autocmd("BufWinEnter", {
     group = group,

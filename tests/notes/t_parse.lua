@@ -1,7 +1,7 @@
 local T = require("helpers")
-local flavor = require("rustim.notes.flavor")
-local inline = require("rustim.notes.inline")
-local parse = require("rustim.notes.parse")
+local flavor = require("kest.notes.flavor")
+local inline = require("kest.notes.inline")
+local parse = require("kest.notes.parse")
 
 local obsidian, gfm = flavor.profiles.obsidian, flavor.profiles.gfm
 
@@ -238,8 +238,8 @@ T.test("pipe lines without a matching delimiter row are para", function()
 end)
 
 T.test("a fence on a list item line or under it does not swallow the note", function()
-  local parse_lines = require("rustim.notes.parse").lines
-  local profile = require("rustim.notes.flavor").get("gfm")
+  local parse_lines = require("kest.notes.parse").lines
+  local profile = require("kest.notes.flavor").get("gfm")
   local function kinds(src)
     return vim.tbl_map(function(line)
       return line.kind
@@ -492,7 +492,7 @@ T.test("props: long blank runs stay fast", function()
 end)
 
 T.test("props: input through text.lines with CRLF and BOM", function()
-  local lines = require("rustim.notes.text").lines('\239\187\191---\r\ntitle: "x"\r\ntags:\r\n  - a\r\n---\r\n#b\r\n')
+  local lines = require("kest.notes.text").lines('\239\187\191---\r\ntitle: "x"\r\ntags:\r\n  - a\r\n---\r\n#b\r\n')
   local d = doc(lines)
   T.eq(d.props, { title = "x", tags = { "a" } })
   T.eq(each(d.tags, "name"), { "a", "b" })
@@ -726,7 +726,7 @@ T.test("rename updates a frontmatter wikilink (A2)", function()
     ["a.md"] = '---\nrelated: "[[b]]"\n---\nbody\n',
     ["b.md"] = "b\n",
   })
-  local ix = require("rustim.notes.index").new(root, "obsidian")
+  local ix = require("kest.notes.index").new(root, "obsidian")
   local done = false
   ix:build(function()
     done = true
@@ -734,7 +734,7 @@ T.test("rename updates a frontmatter wikilink (A2)", function()
   assert(vim.wait(10000, function()
     return done
   end))
-  local R = require("rustim.notes.rename")
+  local R = require("kest.notes.rename")
   local res = R.apply(ix, assert(R.plan(ix, { kind = "note", from = "b.md", to = "c.md" })))
   T.eq(res.failed, {})
   local content = io.open(root .. "/a.md"):read("*a")

@@ -1,5 +1,5 @@
 local T = require("helpers")
-local template = require("rustim.notes.template")
+local template = require("kest.notes.template")
 
 -- Thursday, 2026-03-05 07:04:09 local time (single-digit M, D, H, m, s).
 local SAMPLE = os.time({ year = 2026, month = 3, day = 5, hour = 7, min = 4, sec = 9 })

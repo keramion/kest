@@ -1,8 +1,8 @@
 local T = require("helpers")
-local index = require("rustim.notes.index")
-local rename = require("rustim.notes.rename")
-local resolve = require("rustim.notes.resolve")
-local text = require("rustim.notes.text")
+local index = require("kest.notes.index")
+local rename = require("kest.notes.rename")
+local resolve = require("kest.notes.resolve")
+local text = require("kest.notes.text")
 
 local function build_ix(files, flavor_name, opts)
   local root = T.vault(files)
@@ -651,7 +651,7 @@ T.test("heading rename preserves indent, quote, closing hashes, trailing space, 
 end)
 
 T.test("heading rename drops wiki-forbidden chars matching completion", function()
-  local complete = require("rustim.notes.complete")
+  local complete = require("kest.notes.complete")
   local files = {
     ["a.md"] = "## Old\n\n[[#Old]]",
     ["b.md"] = "[[a#Old]]",
@@ -838,7 +838,7 @@ end
 local function list_tmp_files(dir)
   local found = {}
   for name in vim.fs.dir(dir, { depth = math.huge }) do
-    if name:sub(-11) == ".rustim-tmp" then
+    if name:sub(-11) == ".kest-tmp" then
       found[#found + 1] = name
     end
   end
@@ -1101,7 +1101,7 @@ T.test("apply rolls back the move when the source cannot be unlinked", function(
   end
 end)
 
-T.test("apply rewrites via sibling .rustim-tmp files and preserves modes and line endings", function()
+T.test("apply rewrites via sibling .kest-tmp files and preserves modes and line endings", function()
   local files = {
     ["old.md"] = "\xef\xbb\xbf# Old\r\n[[old]]\r\n",
     ["ref.md"] = "See [[old]].\r\nno trailing",
@@ -1132,7 +1132,7 @@ T.test("apply rewrites via sibling .rustim-tmp files and preserves modes and lin
   T.eq(#seen_renames, 3)
   for _, op in ipairs(seen_renames) do
     T.eq(vim.fs.dirname(op.src), vim.fs.dirname(op.dst), "temp file must be sibling")
-    T.eq(op.src:sub(-11), ".rustim-tmp", "temp file must end with .rustim-tmp: " .. op.src)
+    T.eq(op.src:sub(-9), ".kest-tmp", "temp file must end with .kest-tmp: " .. op.src)
   end
   T.eq(list_tmp_files(root), {}, "no temp files should remain")
 
@@ -1238,7 +1238,7 @@ T.test("apply executes heading rename plans and updates index", function()
 end)
 
 local function make_ctx(ix, root, rel, buf)
-  local flavor = require("rustim.notes.flavor")
+  local flavor = require("kest.notes.flavor")
   return {
     buf = buf,
     path = root .. "/" .. rel,

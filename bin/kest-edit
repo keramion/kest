@@ -1,0 +1,53 @@
+#!/usr/bin/env sh
+# kest-edit — Edit one or more remote files over SSH using local kest.
+#
+# Zero remote editor dependencies: the remote machine only needs POSIX /bin/sh
+# and standard coreutils (cat, dd, cksum, rm).
+#
+# Usage:
+#   kest-edit [user@]host:/path/to/file [...]
+#   kest-edit kest-ssh://[user@]host[:port]//abs/path [...]
+#
+# Environment:
+#   KEST_NVIM     Override Neovim binary (default: nvim)
+#   NVIM_APPNAME    Defaults to "kest" if ~/.config/kest exists and unset.
+set -eu
+
+if [ "$#" -lt 1 ] || [ "$1" = "-h" ] || [ "$1" = "--help" ]; then
+  printf "Usage: kest-edit [user@]host:/path [...]\n" >&2
+  exit 2
+fi
+
+export NVIM_APPNAME="${NVIM_APPNAME:-kest}"
+
+# Convert scp-style `user@host:/path` arguments into canonical `kest-ssh://`
+# URIs so Neovim's BufReadCmd opens them directly on startup.
+set -- "$@"
+args_count=$#
+i=0
+while [ "$i" -lt "$args_count" ]; do
+  arg=$1
+  shift
+  case "$arg" in
+    kest-ssh://*)
+      set -- "$@" "$arg"
+      ;;
+    -*)
+      printf "kest-edit: refusing target starting with '-': %s\n" "$arg" >&2
+      exit 2
+      ;;
+    *:*)
+      auth=${arg%%:*}
+      path=${arg#*:}
+      set -- "$@" "kest-ssh://${auth}/${path}"
+      ;;
+    *)
+      printf "kest-edit: expected 'host:/path' or 'kest-ssh://...': %s\n" "$arg" >&2
+      exit 2
+      ;;
+  esac
+  i=$((i + 1))
+done
+
+NVIM_BIN="${KEST_NVIM:-nvim}"
+exec "$NVIM_BIN" -- "$@"

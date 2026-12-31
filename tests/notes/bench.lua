@@ -6,11 +6,11 @@ local here = vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h")
 vim.opt.rtp:prepend(vim.fn.fnamemodify(here, ":h:h"))
 vim.cmd("filetype plugin indent off")
 
-local complete = require("rustim.notes.complete")
-local index = require("rustim.notes.index")
-local render = require("rustim.notes.render")
-local resolve = require("rustim.notes.resolve")
-local flavor = require("rustim.notes.flavor")
+local complete = require("kest.notes.complete")
+local index = require("kest.notes.index")
+local render = require("kest.notes.render")
+local resolve = require("kest.notes.resolve")
+local flavor = require("kest.notes.flavor")
 
 local uv, api = vim.uv, vim.api
 local NOTES, FOLDERS, LONG = 5000, 50, 5000

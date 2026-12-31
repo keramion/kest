@@ -1,23 +1,23 @@
--- In-process LSP server of rustim notes, so that Neovim's own LSP mappings and
+-- In-process LSP server of kest notes, so that Neovim's own LSP mappings and
 -- menus work in notes. Positions are 0-based bytes.
-local complete = require("rustim.notes.complete")
-local flavor = require("rustim.notes.flavor")
-local index = require("rustim.notes.index")
-local inline = require("rustim.notes.inline")
-local parse = require("rustim.notes.parse")
-local resolve = require("rustim.notes.resolve")
-local text = require("rustim.notes.text")
-local vault = require("rustim.notes.vault")
+local complete = require("kest.notes.complete")
+local flavor = require("kest.notes.flavor")
+local index = require("kest.notes.index")
+local inline = require("kest.notes.inline")
+local parse = require("kest.notes.parse")
+local resolve = require("kest.notes.resolve")
+local text = require("kest.notes.text")
+local vault = require("kest.notes.vault")
 
 local M = {}
 
-local NAME = "rustim_notes"
+local NAME = "kest_notes"
 local INTERNAL_ERROR = -32603
 local HOVER_LINES = 20
 -- A minified blob on one line would otherwise fill the hover window.
 local HOVER_LINE_BYTES = 500
 local DIAGNOSTIC_DELAY_MS = 200
-local CREATE_NOTE = "rustim_notes.createNote"
+local CREATE_NOTE = "kest_notes.createNote"
 -- The attachments Obsidian knows. Any other dot is part of a note's name, as in
 -- "Release 1.2".
 local ATTACHMENTS = {}
@@ -60,7 +60,7 @@ local function buf_lines_and_parsed(buf, profile)
   if entry and entry.tick == tick and entry.profile == profile then
     return entry
   end
-  local lines = require("rustim.notes.text").strip_cr(vim.api.nvim_buf_get_lines(buf, 0, -1, false))
+  local lines = require("kest.notes.text").strip_cr(vim.api.nvim_buf_get_lines(buf, 0, -1, false))
   entry = { tick = tick, profile = profile, lines = lines }
   buf_cache[buf] = entry
   return entry
@@ -536,7 +536,7 @@ local function server(ix)
   end
 end
 
---- Detach `rustim_notes` clients from `buf`, keeping the one for `keep_root` if given.
+--- Detach `kest_notes` clients from `buf`, keeping the one for `keep_root` if given.
 ---@param buf integer
 ---@param keep_root string|nil
 function M.detach(buf, keep_root)

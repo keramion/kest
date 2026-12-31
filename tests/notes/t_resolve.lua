@@ -1,8 +1,8 @@
 local T = require("helpers")
-local flavor = require("rustim.notes.flavor")
-local index = require("rustim.notes.index")
-local inline = require("rustim.notes.inline")
-local resolve = require("rustim.notes.resolve")
+local flavor = require("kest.notes.flavor")
+local index = require("kest.notes.index")
+local inline = require("kest.notes.inline")
+local resolve = require("kest.notes.resolve")
 
 local obsidian = flavor.get("obsidian")
 local gfm = flavor.get("gfm")

@@ -1,19 +1,19 @@
--- Remote SSH editing for rustim (zero remote editor dependencies).
+-- Remote SSH editing for kest (zero remote editor dependencies).
 --
 -- Why this exists:
 --   When you are working on a remote server, container, or minimal Linux box over
 --   SSH, that machine often has no Neovim, no Vim, no Python, and no Rust. This
---   module lets you edit remote files using your *local* rustim instance while
+--   module lets you edit remote files using your *local* kest instance while
 --   requiring only POSIX `/bin/sh` and standard coreutils (`cat`, `dd`, `cksum`,
 --   `rm`) on the remote host.
 --
 -- Two complementary workflows:
 --   1. Local-initiated:
---        :RemoteEdit user@host:/etc/hosts      (or rustim-ssh://user@host//etc/hosts)
+--        :RemoteEdit user@host:/etc/hosts      (or kest-ssh://user@host//etc/hosts)
 --        :RemoteBrowse user@host:/etc          (interactive remote directory picker)
---        bin/rustim-edit user@host:/etc/hosts  (from any local terminal)
+--        bin/kest-edit user@host:/etc/hosts  (from any local terminal)
 --   2. Inside-SSH ("already SSHed in"):
---        bin/rustim-ssh user@host              (opens :RemoteShell in local rustim)
+--        bin/kest-ssh user@host              (opens :RemoteShell in local kest)
 --      Inside that SSH session, running `redit file.conf` emits a nonce- and
 --      hostname-authenticated OSC 1337 sequence (`TermRequest`) that opens the
 --      file in a local split over the exact same SSH ControlMaster socket.
@@ -37,7 +37,7 @@
 local bit = require("bit")
 local M = {}
 
-local SCHEME = "rustim-ssh://"
+local SCHEME = "kest-ssh://"
 local MAX_OSC_LEN = 4096
 local OSC_RATE_WINDOW_MS = 2000
 local OSC_RATE_MAX = 5
@@ -177,12 +177,12 @@ function M.validate_spec(spec)
   return true, nil
 end
 
---- Parse either a canonical URI (`rustim-ssh://[user@]host[:port]/path`) or
+--- Parse either a canonical URI (`kest-ssh://[user@]host[:port]/path`) or
 --- scp-style shorthand (`[user@]host:/path` or `[user@]host#port:/path`).
 ---
 --- Path convention (matching netrw `scp://`):
----   rustim-ssh://box//etc/hosts  -> path = "/etc/hosts" (absolute)
----   rustim-ssh://box/notes.txt   -> path = "notes.txt"  (relative to remote $HOME)
+---   kest-ssh://box//etc/hosts  -> path = "/etc/hosts" (absolute)
+---   kest-ssh://box/notes.txt   -> path = "notes.txt"  (relative to remote $HOME)
 ---@param input string
 ---@return table|nil, string|nil
 function M.parse_uri(input)
@@ -213,7 +213,7 @@ function M.parse_uri(input)
       colon = input:find(":", 1, true)
     end
     if not colon then
-      return nil, "expected 'host:/path' or 'rustim-ssh://host//path': " .. input
+      return nil, "expected 'host:/path' or 'kest-ssh://host//path': " .. input
     end
     authority = input:sub(1, colon - 1)
     path = input:sub(colon + 1)
@@ -279,7 +279,7 @@ function M.parse_host(input)
   return spec, nil
 end
 
---- Format a validated spec back into a canonical `rustim-ssh://` URI.
+--- Format a validated spec back into a canonical `kest-ssh://` URI.
 ---@param spec table
 ---@return string
 function M.format_uri(spec)
@@ -305,7 +305,7 @@ function M.mirror_dir()
   if not base or base == "" then
     base = vim.fn.stdpath("state")
   end
-  return ensure_private_dir(base .. "/rustim-remote")
+  return ensure_private_dir(base .. "/kest-remote")
 end
 
 local cached_control_dir = nil
@@ -331,14 +331,14 @@ end
 --- Private 0700 directory for SSH ControlMaster sockets.
 --- OpenSSH limits `sun_path` to 104 bytes on macOS/BSD and appends a 17-byte
 --- temp suffix to `%C` (40 hex chars) in `mux.c`, leaving at most 46 bytes for
---- the directory path. If `stdpath("run")/rustim-ssh` is too long, fall back to
+--- the directory path. If `stdpath("run")/kest-ssh` is too long, fall back to
 --- a short, UID-owned 0700 directory under `/tmp`.
 function M.control_dir()
   local base = vim.fn.stdpath("run")
   if not base or base == "" then
     base = vim.fn.stdpath("state")
   end
-  local cand = base .. "/rustim-ssh"
+  local cand = base .. "/kest-ssh"
   -- 46 + 1 ('/') + 40 (%C) + 17 (OpenSSH mux.c suffix) = 104 bytes
   if #cand <= 46 then
     return ensure_private_dir(cand)
@@ -362,13 +362,13 @@ function M.control_dir()
   return ensure_private_dir(cand)
 end
 
---- Resolve the SSH binary (overridable for tests via `vim.g.rustim_ssh` or `$RUSTIM_SSH`).
+--- Resolve the SSH binary (overridable for tests via `vim.g.kest_ssh` or `$KEST_SSH`).
 function M.ssh_bin()
-  if type(vim.g.rustim_ssh) == "string" and vim.g.rustim_ssh ~= "" then
-    return vim.g.rustim_ssh
+  if type(vim.g.kest_ssh) == "string" and vim.g.kest_ssh ~= "" then
+    return vim.g.kest_ssh
   end
-  if type(vim.env.RUSTIM_SSH) == "string" and vim.env.RUSTIM_SSH ~= "" then
-    return vim.env.RUSTIM_SSH
+  if type(vim.env.KEST_SSH) == "string" and vim.env.KEST_SSH ~= "" then
+    return vim.env.KEST_SSH
   end
   return "ssh"
 end
@@ -402,7 +402,7 @@ local function ssh_prefix_args(spec, opts)
   else
     args[#args + 1] = "-T"
   end
-  if opts.control ~= false and not vim.g.rustim_ssh_no_control then
+  if opts.control ~= false and not vim.g.kest_ssh_no_control then
     args[#args + 1] = "-o"
     args[#args + 1] = "ControlMaster=" .. (opts.master or "auto")
     args[#args + 1] = "-o"
@@ -529,7 +529,7 @@ end
 --   * the password goes from your keyboard to ssh's tty only: never argv,
 --     environment, disk, or the JSON host list;
 --   * it is not kept after the prompt is answered (the master stays logged in
---     for ControlPersist=10m idle, like `rustim ssh`);
+--     for ControlPersist=10m idle, like `kest ssh`);
 --   * an opt-in profile flag stores it in the OS keyring (`secret-tool`,
 --     secret passed on stdin) instead of asking every time.
 
@@ -574,13 +574,13 @@ function M._ask(prompt, secret)
 end
 
 local function keyring_bin()
-  local b = vim.g.rustim_secret_tool or "secret-tool"
+  local b = vim.g.kest_secret_tool or "secret-tool"
   if type(b) ~= "string" or b == "" or vim.fn.executable(b) ~= 1 then return nil end
   return b
 end
 
 local function keyring_attrs(eff)
-  return { "service", "rustim-ssh", "target", host_cache_key(eff) }
+  return { "service", "kest-ssh", "target", host_cache_key(eff) }
 end
 
 --- OS keyring helpers (`secret-tool`, libsecret). Secrets go over stdin/stdout,
@@ -604,7 +604,7 @@ end
 function M.keyring.store(eff, secret)
   local bin = keyring_bin()
   if not bin then return false end
-  local cmd = { bin, "store", "--label=rustim ssh " .. host_cache_key(eff) }
+  local cmd = { bin, "store", "--label=kest ssh " .. host_cache_key(eff) }
   vim.list_extend(cmd, keyring_attrs(eff))
   local ok, res = pcall(function() return vim.system(cmd, { stdin = secret, text = true }):wait() end)
   return ok and res.code == 0
@@ -623,7 +623,7 @@ end
 ---@param spec table
 ---@return boolean
 function M.master_alive(spec)
-  if vim.g.rustim_ssh_no_control then return false end
+  if vim.g.kest_ssh_no_control then return false end
   local cmd = ssh_prefix_args(spec, { batch = true, extra = { "-O", "check" } })
   local ok, res = pcall(function() return vim.system(cmd, { text = true }):wait(5000) end)
   return ok and res.code == 0
@@ -668,8 +668,8 @@ local login_busy = {}
 ---@return boolean
 function M.login(spec, opts)
   opts = opts or {}
-  if vim.g.rustim_ssh_no_control then
-    vim.notify("rustim remote: interactive login needs SSH ControlMaster (vim.g.rustim_ssh_no_control is set)", vim.log.levels.ERROR)
+  if vim.g.kest_ssh_no_control then
+    vim.notify("kest remote: interactive login needs SSH ControlMaster (vim.g.kest_ssh_no_control is set)", vim.log.levels.ERROR)
     return false
   end
   if not M._can_prompt() then return false end
@@ -688,12 +688,12 @@ function M.login(spec, opts)
   })
   if not ok_job or type(job) ~= "number" or job <= 0 then
     login_busy[key] = nil
-    vim.notify("rustim remote: could not start ssh: " .. tostring(job), vim.log.levels.ERROR)
+    vim.notify("kest remote: could not start ssh: " .. tostring(job), vim.log.levels.ERROR)
     return false
   end
 
   local label = (eff.user and (eff.user .. "@") or "") .. eff.host
-  vim.notify("rustim remote: logging in to " .. label .. " ...")
+  vim.notify("kest remote: logging in to " .. label .. " ...")
   local deadline = vim.uv.now() + (opts.timeout_ms or 120000)
   local used_keyring, typed = false, nil
   local result, cancelled = false, false
@@ -737,7 +737,7 @@ function M.login(spec, opts)
 
   if not result then
     local tail = vim.trim(strip_term(out:sub(consumed + 1)))
-    vim.notify("rustim remote: login to " .. label .. (cancelled and " cancelled" or " failed")
+    vim.notify("kest remote: login to " .. label .. (cancelled and " cancelled" or " failed")
       .. (tail ~= "" and (": " .. tail) or ""), vim.log.levels.ERROR)
     return false
   end
@@ -757,7 +757,7 @@ function M.login(spec, opts)
     end
   end
   typed = nil
-  vim.notify("rustim remote: connected to " .. label)
+  vim.notify("kest remote: connected to " .. label)
   return true
 end
 
@@ -799,16 +799,16 @@ end
 function M.detect_elevate_route(spec, opts)
   local script = table.concat({
     'if command -v sudo >/dev/null 2>&1; then',
-    '  printf "RUSTIM_ROUTE=sudo\\n"',
+    '  printf "KEST_ROUTE=sudo\\n"',
     'elif command -v su >/dev/null 2>&1; then',
-    '  printf "RUSTIM_ROUTE=su\\n"',
+    '  printf "KEST_ROUTE=su\\n"',
     'else',
-    '  printf "RUSTIM_ROUTE=none\\n"',
+    '  printf "KEST_ROUTE=none\\n"',
     'fi',
   }, "\n")
   local res = run_remote_script(spec, script, nil, opts)
   if res.code ~= 0 then return nil end
-  local r = (res.stdout or ""):match("RUSTIM_ROUTE=(%a+)")
+  local r = (res.stdout or ""):match("KEST_ROUTE=(%a+)")
   if r == "sudo" or r == "su" then return r end
   return nil
 end
@@ -822,7 +822,7 @@ local function build_read_body(qtarget)
     "target=" .. qtarget,
     'is_root=0',
     '[ "$(id -u 2>/dev/null)" = "0" ] && is_root=1',
-    'printf "RUSTIM_ROOT=%s\\n" "$is_root" >&2',
+    'printf "KEST_ROOT=%s\\n" "$is_root" >&2',
     'case "$target" in',
     '  */*) dir=${target%/*}; [ -z "$dir" ] && dir=/ ;;',
     '  *) dir=. ;;',
@@ -831,7 +831,7 @@ local function build_read_body(qtarget)
     'p="$dir"',
     'while :; do',
     '  if [ -d "$p" ] && [ ! -x "$p" ]; then',
-    '    printf "RUSTIM_META=UNREADABLE\\n" >&2',
+    '    printf "KEST_META=UNREADABLE\\n" >&2',
     "    exit 22",
     "  fi",
     '  [ "$p" = "/" ] || [ "$p" = "." ] && break',
@@ -843,31 +843,31 @@ local function build_read_body(qtarget)
     '  p="$up"',
     "done",
     'if [ -d "$target" ]; then',
-    '  printf "RUSTIM_META=DIR\\n" >&2',
+    '  printf "KEST_META=DIR\\n" >&2',
     "  exit 21",
     "fi",
     'if [ ! -e "$target" ] && [ ! -L "$target" ]; then',
-    '  printf "RUSTIM_META=NEW\\n" >&2',
+    '  printf "KEST_META=NEW\\n" >&2',
     "  exit 0",
     "fi",
     'if [ ! -r "$target" ]; then',
-    '  printf "RUSTIM_META=UNREADABLE\\n" >&2',
+    '  printf "KEST_META=UNREADABLE\\n" >&2',
     "  exit 22",
     "fi",
-    'meta=$(cksum < "$target" 2>/dev/null) || { printf "RUSTIM_META=ERR_CKSUM\\n" >&2; exit 23; }',
+    'meta=$(cksum < "$target" 2>/dev/null) || { printf "KEST_META=ERR_CKSUM\\n" >&2; exit 23; }',
     'set -- $meta',
-    'printf "RUSTIM_META=OK %s %s\\n" "$1" "$2" >&2',
+    'printf "KEST_META=OK %s %s\\n" "$1" "$2" >&2',
     'exec cat -- "$target"',
   }, "\n")
 end
 
 local function parse_read_result(spec, res)
   local stderr = res.stderr or ""
-  local is_root = stderr:find("RUSTIM_ROOT=1", 1, true) ~= nil
-  if res.code == 21 or stderr:find("RUSTIM_META=DIR", 1, true) then
+  local is_root = stderr:find("KEST_ROOT=1", 1, true) ~= nil
+  if res.code == 21 or stderr:find("KEST_META=DIR", 1, true) then
     return { ok = false, code = 21, is_dir = true, is_root = is_root, err = "Remote path is a directory: " .. spec.path }
   end
-  if res.code == 22 or stderr:find("RUSTIM_META=UNREADABLE", 1, true) then
+  if res.code == 22 or stderr:find("KEST_META=UNREADABLE", 1, true) then
     return { ok = false, code = 22, eacces = true, is_root = is_root, err = "Permission denied reading remote path: " .. spec.path }
   end
   if res.code ~= 0 then
@@ -875,12 +875,12 @@ local function parse_read_result(spec, res)
     if msg == "" then msg = "ssh exited with code " .. tostring(res.code) end
     return { ok = false, code = res.code, is_root = is_root, err = msg }
   end
-  if stderr:find("RUSTIM_META=NEW", 1, true) then
+  if stderr:find("KEST_META=NEW", 1, true) then
     return { ok = true, exists = false, data = "", cksum = nil, is_root = is_root }
   end
-  local crc, bytes = stderr:match("RUSTIM_META=OK (%d+) (%d+)")
+  local crc, bytes = stderr:match("KEST_META=OK (%d+) (%d+)")
   if not crc then
-    return { ok = false, code = -1, is_root = is_root, err = "missing RUSTIM_META header from remote read" }
+    return { ok = false, code = -1, is_root = is_root, err = "missing KEST_META header from remote read" }
   end
   local cksum = crc .. " " .. bytes
   local local_cksum = M.posix_cksum(res.stdout)
@@ -930,24 +930,24 @@ function M.read_remote_elevated(spec, route, opts)
     'i=0; sdir=""',
     'tmpbase=${TMPDIR:-/tmp}; tmpbase=${tmpbase%/}; [ -z "$tmpbase" ] && tmpbase=/',
     'while [ "$i" -lt 64 ]; do',
-    '  cand="$tmpbase/.rustim.priv.$$.$i"',
+    '  cand="$tmpbase/.kest.priv.$$.$i"',
     '  if mkdir "$cand" 2>/dev/null; then sdir=$cand; break; fi',
     '  i=$((i + 1))',
     "done",
     'umask "$old_umask"',
-    '[ -n "$sdir" ] || { printf "RUSTIM_ERR=NO_TMP\\n" >&2; exit 46; }',
+    '[ -n "$sdir" ] || { printf "KEST_ERR=NO_TMP\\n" >&2; exit 46; }',
     'cat > "$sdir/read.sh" || { rm -rf -- "$sdir"; exit 41; }',
     'actual_raw=$(cksum < "$sdir/read.sh" 2>/dev/null) || { rm -rf -- "$sdir"; exit 42; }',
     'set -- $actual_raw; [ "$1 $2" = "$expected" ] || { rm -rf -- "$sdir"; exit 42; }',
-    'printf "RUSTIM_STAGE=%s\\n" "$sdir" >&2',
+    'printf "KEST_STAGE=%s\\n" "$sdir" >&2',
   }, "\n")
   local stage = run_remote_script(spec, stage_script, read_body, opts)
   if stage.code ~= 0 then
     return { ok = false, code = stage.code, err = route .. " read stage failed: " .. (stage.stderr or "") }
   end
-  local sdir = (stage.stderr or ""):match("RUSTIM_STAGE=([^\r\n]+)")
+  local sdir = (stage.stderr or ""):match("KEST_STAGE=([^\r\n]+)")
   if not sdir then
-    return { ok = false, code = -1, err = "missing RUSTIM_STAGE path" }
+    return { ok = false, code = -1, err = "missing KEST_STAGE path" }
   end
 
   -- Step 2: run read.sh via sudo -S or su root -c, passing ONLY password on stdin.
@@ -961,7 +961,7 @@ function M.read_remote_elevated(spec, route, opts)
   }, "\n")
   local res = run_remote_script(spec, run_script, pw .. "\n", opts)
   local rerr = res.stderr or ""
-  if res.code ~= 0 and (rerr:lower():find("sorry") or not rerr:find("RUSTIM_ROOT=", 1, true)) then
+  if res.code ~= 0 and (rerr:lower():find("sorry") or not rerr:find("KEST_ROOT=", 1, true)) then
     invalidate_priv_password(spec)
   end
   return parse_read_result(spec, res)
@@ -1005,11 +1005,11 @@ function M.write_remote(spec, data, opts)
     '  *) dir=. ;;',
     "esac",
     'if [ ! -d "$dir" ]; then',
-    '  printf "RUSTIM_ERR=NO_PARENT\\n" >&2',
+    '  printf "KEST_ERR=NO_PARENT\\n" >&2',
     "  exit 43",
     "fi",
     'if [ -d "$target" ]; then',
-    '  printf "RUSTIM_ERR=IS_DIR\\n" >&2',
+    '  printf "KEST_ERR=IS_DIR\\n" >&2',
     "  exit 45",
     "fi",
     -- Create a private temp file using POSIX `set -C` (noclobber / O_EXCL),
@@ -1024,7 +1024,7 @@ function M.write_remote(spec, data, opts)
     '  old_umask=$(umask)',
     '  umask 077',
     '  while [ "$i" -lt 64 ]; do',
-    '    cand="$d/.rustim.tmp.$$.$i"',
+    '    cand="$d/.kest.tmp.$$.$i"',
     '    if (set -C; : > "$cand") 2>/dev/null; then',
     '      tmp=$cand',
     '      umask "$old_umask"',
@@ -1037,32 +1037,32 @@ function M.write_remote(spec, data, opts)
     '}',
     'if ! make_tmp "$dir"; then',
     '  if ! make_tmp "${TMPDIR:-/tmp}"; then',
-    '    printf "RUSTIM_ERR=NO_TMP\\n" >&2',
+    '    printf "KEST_ERR=NO_TMP\\n" >&2',
     "    exit 46",
     "  fi",
     "fi",
     -- Stream the raw file payload from stdin into the temp file and verify
     -- POSIX cksum + byte count BEFORE touching the target.
-    'cat > "$tmp" || { printf "RUSTIM_ERR=WRITE_TMP\\n" >&2; exit 41; }',
-    'actual_raw=$(cksum < "$tmp" 2>/dev/null) || { printf "RUSTIM_ERR=CKSUM\\n" >&2; exit 42; }',
+    'cat > "$tmp" || { printf "KEST_ERR=WRITE_TMP\\n" >&2; exit 41; }',
+    'actual_raw=$(cksum < "$tmp" 2>/dev/null) || { printf "KEST_ERR=CKSUM\\n" >&2; exit 42; }',
     'set -- $actual_raw',
     'actual="$1 $2"',
     'if [ "$actual" != "$expected" ]; then',
-    '  printf "RUSTIM_ERR=CHECKSUM expected=%s actual=%s\\n" "$expected" "$actual" >&2',
+    '  printf "KEST_ERR=CHECKSUM expected=%s actual=%s\\n" "$expected" "$actual" >&2',
     "  exit 42",
     "fi",
     -- Conflict detection (skipped only when `:w!` sets force=1).
     'if [ "$force" != "1" ]; then',
     '  if [ -e "$target" ]; then',
     '    if [ "$existed" != "1" ]; then',
-    '      printf "RUSTIM_ERR=CONFLICT_CREATED\\n" >&2',
+    '      printf "KEST_ERR=CONFLICT_CREATED\\n" >&2',
     "      exit 44",
     "    fi",
-    '    cur_raw=$(cksum < "$target" 2>/dev/null) || { printf "RUSTIM_ERR=UNREADABLE\\n" >&2; exit 44; }',
+    '    cur_raw=$(cksum < "$target" 2>/dev/null) || { printf "KEST_ERR=UNREADABLE\\n" >&2; exit 44; }',
     '    set -- $cur_raw',
     '    cur="$1 $2"',
     '    if [ "$cur" != "$base_cksum" ]; then',
-    '      printf "RUSTIM_ERR=CONFLICT_CHANGED\\n" >&2',
+    '      printf "KEST_ERR=CONFLICT_CHANGED\\n" >&2',
     "      exit 44",
     "    fi",
     "  fi",
@@ -1070,21 +1070,21 @@ function M.write_remote(spec, data, opts)
     -- Commit via copy-over: preserves mode, owner, ACLs, xattrs, hardlinks,
     -- and updates through symlinks cleanly (like Vim's backupcopy=yes).
     'if [ -e "$target" ] && [ ! -w "$target" ]; then',
-    '  printf "RUSTIM_ERR=EACCES\\n" >&2',
+    '  printf "KEST_ERR=EACCES\\n" >&2',
     "  exit 49",
     "fi",
     'if [ ! -e "$target" ] && [ ! -w "$dir" ]; then',
-    '  printf "RUSTIM_ERR=EACCES\\n" >&2',
+    '  printf "KEST_ERR=EACCES\\n" >&2',
     "  exit 49",
     "fi",
-    'cat -- "$tmp" > "$target" || { printf "RUSTIM_ERR=COMMIT\\n" >&2; exit 48; }',
+    'cat -- "$tmp" > "$target" || { printf "KEST_ERR=COMMIT\\n" >&2; exit 48; }',
     chmod_line,
-    'printf "RUSTIM_META=OK %s\\n" "$actual" >&2',
+    'printf "KEST_META=OK %s\\n" "$actual" >&2',
   }, "\n")
 
   local res = run_remote_script(spec, script, data, opts)
   local stderr = res.stderr or ""
-  if res.code == 49 or stderr:find("RUSTIM_ERR=EACCES", 1, true) then
+  if res.code == 49 or stderr:find("KEST_ERR=EACCES", 1, true) then
     return {
       ok = false,
       code = 49,
@@ -1092,7 +1092,7 @@ function M.write_remote(spec, data, opts)
       err = "Permission denied writing remote file (use :RemoteWriteSudo to commit via sudo)",
     }
   end
-  if res.code == 44 or stderr:find("RUSTIM_ERR=CONFLICT", 1, true) then
+  if res.code == 44 or stderr:find("KEST_ERR=CONFLICT", 1, true) then
     return {
       ok = false,
       code = 44,
@@ -1100,14 +1100,14 @@ function M.write_remote(spec, data, opts)
       err = "Remote file changed since it was read (use :w! to overwrite)",
     }
   end
-  if res.code == 42 or stderr:find("RUSTIM_ERR=CHECKSUM", 1, true) then
+  if res.code == 42 or stderr:find("KEST_ERR=CHECKSUM", 1, true) then
     return {
       ok = false,
       code = 42,
       err = "Transfer verification failed (checksum mismatch); remote file left untouched",
     }
   end
-  if res.code == 43 or stderr:find("RUSTIM_ERR=NO_PARENT", 1, true) then
+  if res.code == 43 or stderr:find("KEST_ERR=NO_PARENT", 1, true) then
     return {
       ok = false,
       code = 43,
@@ -1152,27 +1152,27 @@ function M.write_remote_elevated(spec, data, route, opts)
     'i=0; sdir=""',
     'tmpbase=${TMPDIR:-/tmp}; tmpbase=${tmpbase%/}; [ -z "$tmpbase" ] && tmpbase=/',
     'while [ "$i" -lt 64 ]; do',
-    '  cand="$tmpbase/.rustim.priv.$$.$i"',
+    '  cand="$tmpbase/.kest.priv.$$.$i"',
     '  if mkdir "$cand" 2>/dev/null; then sdir=$cand; break; fi',
     '  i=$((i + 1))',
     "done",
     'umask "$old_umask"',
-    '[ -n "$sdir" ] || { printf "RUSTIM_ERR=NO_TMP\\n" >&2; exit 46; }',
+    '[ -n "$sdir" ] || { printf "KEST_ERR=NO_TMP\\n" >&2; exit 46; }',
     'tmp="$sdir/payload"',
-    'cat > "$tmp" || { rm -rf -- "$sdir"; printf "RUSTIM_ERR=WRITE_TMP\\n" >&2; exit 41; }',
+    'cat > "$tmp" || { rm -rf -- "$sdir"; printf "KEST_ERR=WRITE_TMP\\n" >&2; exit 41; }',
     'actual_raw=$(cksum < "$tmp" 2>/dev/null) || { rm -rf -- "$sdir"; exit 42; }',
     'set -- $actual_raw; actual="$1 $2"',
-    'if [ "$actual" != "$expected" ]; then rm -rf -- "$sdir"; printf "RUSTIM_ERR=CHECKSUM\\n" >&2; exit 42; fi',
-    'printf "RUSTIM_STAGE=%s\\n" "$sdir" >&2',
+    'if [ "$actual" != "$expected" ]; then rm -rf -- "$sdir"; printf "KEST_ERR=CHECKSUM\\n" >&2; exit 42; fi',
+    'printf "KEST_STAGE=%s\\n" "$sdir" >&2',
   }, "\n")
 
   local stage = run_remote_script(spec, stage_script, data, opts)
   if stage.code ~= 0 then
     return { ok = false, code = stage.code, err = route .. " stage failed: " .. (stage.stderr or "") }
   end
-  local sdir = (stage.stderr or ""):match("RUSTIM_STAGE=([^\r\n]+)")
+  local sdir = (stage.stderr or ""):match("KEST_STAGE=([^\r\n]+)")
   if not sdir then
-    return { ok = false, code = -1, err = "missing RUSTIM_STAGE path" }
+    return { ok = false, code = -1, err = "missing KEST_STAGE path" }
   end
 
   -- Step 2: write commit.sh inside sdir and run it under sudo -S or su root -c.
@@ -1187,14 +1187,14 @@ function M.write_remote_elevated(spec, data, route, opts)
     '  */*) dir=${target%/*}; [ -z "$dir" ] && dir=/ ;;',
     '  *) dir=. ;;',
     "esac",
-    '[ -d "$dir" ] || { printf "RUSTIM_ERR=NO_PARENT\\n" >&2; exit 43; }',
+    '[ -d "$dir" ] || { printf "KEST_ERR=NO_PARENT\\n" >&2; exit 43; }',
     'actual_raw=$(cksum < "$tmp" 2>/dev/null) || exit 42',
     'set -- $actual_raw; [ "$1 $2" = "$expected" ] || exit 42',
     'if [ "$force" != "1" ]; then',
     '  if [ -e "$target" ]; then',
-    '    [ "$existed" = "1" ] || { printf "RUSTIM_ERR=CONFLICT_CREATED\\n" >&2; exit 44; }',
+    '    [ "$existed" = "1" ] || { printf "KEST_ERR=CONFLICT_CREATED\\n" >&2; exit 44; }',
     '    cur_raw=$(cksum < "$target" 2>/dev/null) || exit 44',
-    '    set -- $cur_raw; [ "$1 $2" = "$base" ] || { printf "RUSTIM_ERR=CONFLICT_CHANGED\\n" >&2; exit 44; }',
+    '    set -- $cur_raw; [ "$1 $2" = "$base" ] || { printf "KEST_ERR=CONFLICT_CHANGED\\n" >&2; exit 44; }',
     '  fi',
     'fi',
     'cat -- "$tmp" > "$target"',
@@ -1206,7 +1206,7 @@ function M.write_remote_elevated(spec, data, route, opts)
   local commit_script = table.concat({
     "sdir=" .. M.sh_quote(sdir),
     'trap \'rm -rf -- "$sdir"\' EXIT HUP INT TERM',
-    'command -v ' .. route .. ' >/dev/null 2>&1 || { printf "RUSTIM_ERR=NO_ELEV\\n" >&2; exit 50; }',
+    'command -v ' .. route .. ' >/dev/null 2>&1 || { printf "KEST_ERR=NO_ELEV\\n" >&2; exit 50; }',
     'printf "%s\\n" ' .. M.sh_quote(commit_body) .. ' > "$sdir/commit.sh"',
     exec_line,
   }, "\n")
@@ -1214,10 +1214,10 @@ function M.write_remote_elevated(spec, data, route, opts)
   local commit = run_remote_script(spec, commit_script, pw .. "\n", opts)
   if commit.code ~= 0 then
     local msg = (commit.stderr or ""):gsub("%s+$", "")
-    if msg:lower():find("sorry") or (commit.code ~= 50 and not msg:find("RUSTIM_ERR=", 1, true)) then
+    if msg:lower():find("sorry") or (commit.code ~= 50 and not msg:find("KEST_ERR=", 1, true)) then
       invalidate_priv_password(spec)
     end
-    if commit.code == 44 or msg:find("RUSTIM_ERR=CONFLICT", 1, true) then
+    if commit.code == 44 or msg:find("KEST_ERR=CONFLICT", 1, true) then
       return {
         ok = false,
         code = 44,
@@ -1225,11 +1225,11 @@ function M.write_remote_elevated(spec, data, route, opts)
         err = "Remote file changed since it was read (use :w! to overwrite)",
       }
     end
-    if commit.code == 43 or msg:find("RUSTIM_ERR=NO_PARENT", 1, true) then
+    if commit.code == 43 or msg:find("KEST_ERR=NO_PARENT", 1, true) then
       return { ok = false, code = 43, err = "Remote parent directory does not exist" }
     end
-    if commit.code == 50 or msg:find("RUSTIM_ERR=NO_ELEV", 1, true) then
-      msg = route .. " is not installed on remote host (connect as root via `rustim ssh root@" .. spec.host .. "`)"
+    if commit.code == 50 or msg:find("KEST_ERR=NO_ELEV", 1, true) then
+      msg = route .. " is not installed on remote host (connect as root via `kest ssh root@" .. spec.host .. "`)"
     elseif msg == "" then
       msg = route .. " commit failed (exit " .. tostring(commit.code) .. ")"
     end
@@ -1252,7 +1252,7 @@ function M.list_dir(spec, opts)
   local qdir = M.sh_quote(spec.path or ".")
   local script = table.concat({
     "dir=" .. qdir,
-    'cd -- "$dir" 2>/dev/null || { printf "RUSTIM_ERR=NO_DIR\\n" >&2; exit 31; }',
+    'cd -- "$dir" 2>/dev/null || { printf "KEST_ERR=NO_DIR\\n" >&2; exit 31; }',
     'pwd -P',
     'printf "\\0"',
     'for f in .* *; do',
@@ -1347,7 +1347,7 @@ local function load_into_buffer(bufnr, res)
   local mirror = new_mirror_path()
   local ok_m, merr = write_private_file(mirror, res.data)
   if not ok_m then
-    vim.notify("rustim remote: failed to create local mirror: " .. tostring(merr), vim.log.levels.ERROR)
+    vim.notify("kest remote: failed to create local mirror: " .. tostring(merr), vim.log.levels.ERROR)
     return false
   end
   local is_bin = res.data:find("\0", 1, true) ~= nil
@@ -1371,7 +1371,7 @@ local function load_into_buffer(bufnr, res)
   end)
   pcall(vim.uv.fs_unlink, mirror)
   if not ok_read then
-    vim.notify("rustim remote: failed to load mirror: " .. tostring(read_err), vim.log.levels.ERROR)
+    vim.notify("kest remote: failed to load mirror: " .. tostring(read_err), vim.log.levels.ERROR)
     return false
   end
   return true
@@ -1382,7 +1382,7 @@ local function on_buf_read(ev)
   local uri = ev.match
   local spec, err = M.parse_uri(uri)
   if not spec then
-    vim.notify("rustim remote: " .. err, vim.log.levels.ERROR)
+    vim.notify("kest remote: " .. err, vim.log.levels.ERROR)
     return
   end
 
@@ -1403,7 +1403,7 @@ local function on_buf_read(ev)
       vim.bo[bufnr].buftype = "nofile"
       vim.bo[bufnr].readonly = true
       vim.bo[bufnr].modifiable = false
-      vim.notify("rustim remote read blocked: " .. res.err, vim.log.levels.ERROR)
+      vim.notify("kest remote read blocked: " .. res.err, vim.log.levels.ERROR)
       return
     end
   end
@@ -1416,7 +1416,7 @@ local function on_buf_read(ev)
     vim.bo[bufnr].buftype = "nofile"
     vim.bo[bufnr].readonly = true
     vim.bo[bufnr].modifiable = false
-    vim.notify("rustim remote read failed: " .. res.err, vim.log.levels.ERROR)
+    vim.notify("kest remote read failed: " .. res.err, vim.log.levels.ERROR)
     return
   end
 
@@ -1427,7 +1427,7 @@ local function on_buf_read(ev)
     return
   end
   if not res.exists then
-    vim.notify("rustim remote: [New File] " .. spec.host .. ":" .. spec.path, vim.log.levels.INFO)
+    vim.notify("kest remote: [New File] " .. spec.host .. ":" .. spec.path, vim.log.levels.INFO)
   end
 
   local prev = buf_meta[bufnr]
@@ -1440,14 +1440,14 @@ local function on_buf_read(ev)
     gen = ((prev and prev.gen) or 0) + 1,
     last_check = vim.uv.now(),
   }
-  vim.b[bufnr].rustim_remote_changed = nil
+  vim.b[bufnr].kest_remote_changed = nil
   vim.bo[bufnr].modified = false
 
   pcall(function() require("config.remote_hosts").record(spec) end)
   pcall(function() require("config.recent").record_remote(spec) end)
 
   -- Detect filetype for syntax highlighting without invoking untrusted LSPs
-  -- (trust.is_trusted returns false for all `rustim-ssh://` URIs).
+  -- (trust.is_trusted returns false for all `kest-ssh://` URIs).
   local ft = vim.filetype.match({ buf = bufnr, filename = spec.path })
   if ft and ft ~= "" then
     vim.bo[bufnr].filetype = ft
@@ -1459,7 +1459,7 @@ local function on_buf_write(ev)
   local uri = ev.match
   local spec, err = M.parse_uri(uri)
   if not spec then
-    vim.notify("rustim remote: " .. err, vim.log.levels.ERROR)
+    vim.notify("kest remote: " .. err, vim.log.levels.ERROR)
     return
   end
 
@@ -1467,7 +1467,7 @@ local function on_buf_write(ev)
   -- Pre-create with 0600 permissions before writing buffer contents.
   local ok_touch, terr = write_private_file(mirror, "")
   if not ok_touch then
-    vim.notify("rustim remote: failed to prepare mirror: " .. tostring(terr), vim.log.levels.ERROR)
+    vim.notify("kest remote: failed to prepare mirror: " .. tostring(terr), vim.log.levels.ERROR)
     return
   end
 
@@ -1480,14 +1480,14 @@ local function on_buf_write(ev)
   end)
   if not ok_dump then
     pcall(vim.uv.fs_unlink, mirror)
-    vim.notify("rustim remote: failed to serialize buffer: " .. tostring(dump_err), vim.log.levels.ERROR)
+    vim.notify("kest remote: failed to serialize buffer: " .. tostring(dump_err), vim.log.levels.ERROR)
     return
   end
 
   local data, rerr = read_all_bytes(mirror)
   pcall(vim.uv.fs_unlink, mirror)
   if not data then
-    vim.notify("rustim remote: failed to read mirror: " .. tostring(rerr), vim.log.levels.ERROR)
+    vim.notify("kest remote: failed to read mirror: " .. tostring(rerr), vim.log.levels.ERROR)
     return
   end
 
@@ -1520,7 +1520,7 @@ local function on_buf_write(ev)
         spec.path, spec.host, route
       )
       if not ask_typed_yes(prompt) then
-        vim.notify("rustim remote: root write cancelled", vim.log.levels.WARN)
+        vim.notify("kest remote: root write cancelled", vim.log.levels.WARN)
         return
       end
       meta.root_confirmed = true
@@ -1533,7 +1533,7 @@ local function on_buf_write(ev)
   end
 
   if res and not res.ok and res.conflict and not force then
-    vim.b[bufnr].rustim_remote_changed = vim.b[bufnr].rustim_remote_changed or "changed"
+    vim.b[bufnr].kest_remote_changed = vim.b[bufnr].kest_remote_changed or "changed"
     -- Like Vim's "file has been changed since reading it" (W11), but with the
     -- remote-aware ways out. Only asked when a UI can answer.
     if #vim.api.nvim_list_uis() > 0 then
@@ -1553,7 +1553,7 @@ local function on_buf_write(ev)
           res = M.write_remote_elevated(spec, data, route, wopts)
         end
       else
-        vim.notify("rustim remote: write cancelled; remote file unchanged", vim.log.levels.WARN)
+        vim.notify("kest remote: write cancelled; remote file unchanged", vim.log.levels.WARN)
         return
       end
     end
@@ -1564,7 +1564,7 @@ local function on_buf_write(ev)
     if res and res.conflict then
       msg = "remote file changed since it was read. :RemoteDiff compares, :w! keeps yours, :RemoteReload! takes theirs"
     end
-    vim.notify("rustim remote write failed: " .. msg, vim.log.levels.ERROR)
+    vim.notify("kest remote write failed: " .. msg, vim.log.levels.ERROR)
     return
   end
 
@@ -1577,12 +1577,12 @@ local function on_buf_write(ev)
     gen = (meta.gen or 0) + 1,
     last_check = vim.uv.now(),
   }
-  vim.b[bufnr].rustim_remote_changed = nil
+  vim.b[bufnr].kest_remote_changed = nil
   vim.bo[bufnr].modified = false
   pcall(function() require("config.remote_hosts").record(spec) end)
   pcall(function() require("config.recent").record_remote(spec) end)
   local suffix = route == "user" and "" or (" [" .. route .. "]")
-  vim.notify(string.format("rustim remote%s: wrote %s:%s (%d bytes)", suffix, spec.host, spec.path, #data))
+  vim.notify(string.format("kest remote%s: wrote %s:%s (%d bytes)", suffix, spec.host, spec.path, #data))
 end
 
 --------------------------------------------------------------------------------
@@ -1596,19 +1596,19 @@ end
 --     never prompt) and on `:RemoteCheck`.
 --   * Remote changed + buffer unmodified + 'autoread' -> reload silently-ish.
 --   * Remote changed + local edits -> never touch the text; flag the buffer
---     (`b:rustim_remote_changed`) and warn once per remote version.
+--     (`b:kest_remote_changed`) and warn once per remote version.
 --   * `:w` stays guarded by the cksum compare-and-swap in `write_remote`;
 --     `:RemoteDiff` shows theirs side by side, `:RemoteReload!` takes theirs
 --     (yours stays one `u` away), `:w!` keeps yours.
 
 local function check_interval_ms()
-  local v = vim.g.rustim_remote_check_interval
+  local v = vim.g.kest_remote_check_interval
   if v == nil then return 5000 end
   v = tonumber(v) or 0
   return v > 0 and math.floor(v * 1000) or 0
 end
 
---- Remote stat script: prints `RUSTIM_STAT=OK <crc> <bytes>|NEW|DIR|UNREADABLE`.
+--- Remote stat script: prints `KEST_STAT=OK <crc> <bytes>|NEW|DIR|UNREADABLE`.
 local function build_stat_body(qtarget)
   return table.concat({
     "target=" .. qtarget,
@@ -1616,14 +1616,14 @@ local function build_stat_body(qtarget)
     '  */*) dir=${target%/*}; [ -z "$dir" ] && dir=/ ;;',
     '  *) dir=. ;;',
     "esac",
-    'if [ -d "$target" ]; then printf "RUSTIM_STAT=DIR\\n"; exit 0; fi',
+    'if [ -d "$target" ]; then printf "KEST_STAT=DIR\\n"; exit 0; fi',
     'if [ ! -e "$target" ] && [ ! -L "$target" ]; then',
-    '  if [ -d "$dir" ] && [ ! -x "$dir" ]; then printf "RUSTIM_STAT=UNREADABLE\\n"; exit 0; fi',
-    '  printf "RUSTIM_STAT=NEW\\n"; exit 0',
+    '  if [ -d "$dir" ] && [ ! -x "$dir" ]; then printf "KEST_STAT=UNREADABLE\\n"; exit 0; fi',
+    '  printf "KEST_STAT=NEW\\n"; exit 0',
     "fi",
-    'meta=$(cksum < "$target" 2>/dev/null) || { printf "RUSTIM_STAT=UNREADABLE\\n"; exit 0; }',
+    'meta=$(cksum < "$target" 2>/dev/null) || { printf "KEST_STAT=UNREADABLE\\n"; exit 0; }',
     'set -- $meta',
-    'printf "RUSTIM_STAT=OK %s %s\\n" "$1" "$2"',
+    'printf "KEST_STAT=OK %s %s\\n" "$1" "$2"',
   }, "\n")
 end
 
@@ -1633,10 +1633,10 @@ local function parse_stat(res)
     return { ok = false, err = msg ~= "" and msg or ("ssh exited with code " .. tostring(res.code)) }
   end
   local out = res.stdout or ""
-  local crc, bytes = out:match("RUSTIM_STAT=OK (%d+) (%d+)")
+  local crc, bytes = out:match("KEST_STAT=OK (%d+) (%d+)")
   if crc then return { ok = true, exists = true, cksum = crc .. " " .. bytes } end
-  if out:find("RUSTIM_STAT=NEW", 1, true) then return { ok = true, exists = false } end
-  if out:find("RUSTIM_STAT=DIR", 1, true) then return { ok = false, err = "remote path is now a directory" } end
+  if out:find("KEST_STAT=NEW", 1, true) then return { ok = true, exists = false } end
+  if out:find("KEST_STAT=DIR", 1, true) then return { ok = false, err = "remote path is now a directory" } end
   return { ok = false, err = "remote file is not readable" }
 end
 
@@ -1681,7 +1681,7 @@ function M.reload(bufnr, opts)
   bufnr = (bufnr == nil or bufnr == 0) and vim.api.nvim_get_current_buf() or bufnr
   local meta = buf_meta[bufnr]
   if not meta then
-    vim.notify("RemoteReload: not a loaded rustim-ssh:// buffer", vim.log.levels.ERROR)
+    vim.notify("RemoteReload: not a loaded kest-ssh:// buffer", vim.log.levels.ERROR)
     return false
   end
   if vim.bo[bufnr].modified and not opts.force then
@@ -1698,7 +1698,7 @@ function M.reload(bufnr, opts)
   end
   if not res.exists then
     vim.notify("RemoteReload: remote file no longer exists; buffer kept (:w recreates it)", vim.log.levels.WARN)
-    vim.b[bufnr].rustim_remote_changed = "deleted"
+    vim.b[bufnr].kest_remote_changed = "deleted"
     return false
   end
 
@@ -1721,10 +1721,10 @@ function M.reload(bufnr, opts)
   meta.gen = (meta.gen or 0) + 1
   meta.warned = nil
   meta.last_check = vim.uv.now()
-  vim.b[bufnr].rustim_remote_changed = nil
+  vim.b[bufnr].kest_remote_changed = nil
   vim.bo[bufnr].modified = false
   if not opts.quiet then
-    vim.notify(string.format("rustim remote: reloaded %s:%s", meta.spec.host, meta.spec.path))
+    vim.notify(string.format("kest remote: reloaded %s:%s", meta.spec.host, meta.spec.path))
   end
   return true
 end
@@ -1742,24 +1742,24 @@ local function apply_check(bufnr, gen, st, opts)
   end
   local state = classify(meta, st)
   if not state then
-    vim.b[bufnr].rustim_remote_changed = nil
+    vim.b[bufnr].kest_remote_changed = nil
     meta.warned = nil
     if not opts.auto then
-      vim.notify(string.format("rustim remote: %s is up to date", meta.spec.path))
+      vim.notify(string.format("kest remote: %s is up to date", meta.spec.path))
     end
     return
   end
 
-  local autoreload = vim.g.rustim_remote_autoreload
+  local autoreload = vim.g.kest_remote_autoreload
   if autoreload == nil then autoreload = vim.o.autoread end
   if state ~= "deleted" and not vim.bo[bufnr].modified and autoreload then
     if M.reload(bufnr, { quiet = true, auto = opts.auto }) then
-      vim.notify(string.format("rustim remote: %s %s; reloaded", meta.spec.path, STATE_TEXT[state]), vim.log.levels.WARN)
+      vim.notify(string.format("kest remote: %s %s; reloaded", meta.spec.path, STATE_TEXT[state]), vim.log.levels.WARN)
     end
     return
   end
 
-  vim.b[bufnr].rustim_remote_changed = state
+  vim.b[bufnr].kest_remote_changed = state
   local version = state .. ":" .. tostring(st.cksum)
   if opts.auto and meta.warned == version then return end
   meta.warned = version
@@ -1768,7 +1768,7 @@ local function apply_check(bufnr, gen, st, opts)
     or (vim.bo[bufnr].modified
       and ":RemoteDiff compares, :RemoteReload! takes theirs, :w! keeps yours"
       or ":RemoteReload loads it")
-  vim.notify(string.format("rustim remote: %s %s. %s", meta.spec.path, STATE_TEXT[state], hint), vim.log.levels.WARN)
+  vim.notify(string.format("kest remote: %s %s. %s", meta.spec.path, STATE_TEXT[state], hint), vim.log.levels.WARN)
 end
 
 --- Check whether the remote file behind a buffer changed since it was read or
@@ -1783,7 +1783,7 @@ function M.check(bufnr, opts)
   local meta = buf_meta[bufnr]
   if not meta then
     if not opts.auto then
-      vim.notify("RemoteCheck: not a loaded rustim-ssh:// buffer", vim.log.levels.ERROR)
+      vim.notify("RemoteCheck: not a loaded kest-ssh:// buffer", vim.log.levels.ERROR)
     end
     return
   end
@@ -1821,14 +1821,14 @@ end
 
 --- Show the current remote version in a read-only scratch split, diffed
 --- against the buffer. `do` pulls remote hunks into your buffer; closing the
---- split ends the diff. The scratch buffer is never a `rustim-ssh://` buffer,
+--- split ends the diff. The scratch buffer is never a `kest-ssh://` buffer,
 --- so it can never be written back by accident.
 ---@param bufnr integer|nil
 function M.diff(bufnr)
   bufnr = (bufnr == nil or bufnr == 0) and vim.api.nvim_get_current_buf() or bufnr
   local meta = buf_meta[bufnr]
   if not meta then
-    vim.notify("RemoteDiff: not a loaded rustim-ssh:// buffer", vim.log.levels.ERROR)
+    vim.notify("RemoteDiff: not a loaded kest-ssh:// buffer", vim.log.levels.ERROR)
     return
   end
   local res = read_via_route(meta.spec, meta.route)
@@ -1855,8 +1855,8 @@ function M.diff(bufnr)
   vim.api.nvim_buf_set_lines(scratch, 0, -1, false, lines)
   vim.bo[scratch].modifiable = false
   vim.bo[scratch].readonly = true
-  vim.b[scratch].rustim_remote_uri = M.format_uri(meta.spec)
-  pcall(vim.api.nvim_buf_set_name, scratch, string.format("rustim-remote-diff://%d/%s", scratch, vim.fn.fnamemodify(meta.spec.path, ":t")))
+  vim.b[scratch].kest_remote_uri = M.format_uri(meta.spec)
+  pcall(vim.api.nvim_buf_set_name, scratch, string.format("kest-remote-diff://%d/%s", scratch, vim.fn.fnamemodify(meta.spec.path, ":t")))
   local ft = vim.bo[bufnr].filetype
   if ft ~= "" then vim.bo[scratch].filetype = ft end
 
@@ -1876,7 +1876,7 @@ function M.diff(bufnr)
     end,
   })
   local state = classify(meta, { exists = res.exists, cksum = res.cksum })
-  vim.b[bufnr].rustim_remote_changed = state
+  vim.b[bufnr].kest_remote_changed = state
   if not state then
     vim.notify("RemoteDiff: remote is unchanged since you read it (diff shows your unsaved edits)")
   end
@@ -1901,10 +1901,10 @@ end
 function M.redit_script()
   return table.concat({
     "#!/bin/sh",
-    "# rustim remote edit trigger (zero remote editor dependencies).",
-    "# Sends a nonce- and hostname-authenticated OSC 1337 sequence to local rustim.",
-    'if [ -z "${RUSTIM_NONCE:-}" ]; then',
-    '  printf "redit: RUSTIM_NONCE is not set (connect via rustim-ssh or :RemoteShell)\\n" >&2',
+    "# kest remote edit trigger (zero remote editor dependencies).",
+    "# Sends a nonce- and hostname-authenticated OSC 1337 sequence to local kest.",
+    'if [ -z "${KEST_NONCE:-}" ]; then',
+    '  printf "redit: KEST_NONCE is not set (connect via kest-ssh or :RemoteShell)\\n" >&2',
     "  exit 1",
     "fi",
     'if [ "$#" -lt 1 ]; then',
@@ -1917,11 +1917,11 @@ function M.redit_script()
     '    /*) abs=$arg ;;',
     '    *)  abs="$(pwd -P)/$arg" ;;',
     "  esac",
-    '  payload="${RUSTIM_NONCE};${host};${abs}"',
+    '  payload="${KEST_NONCE};${host};${abs}"',
     '  if [ -n "${TMUX:-}" ]; then',
-    '    printf "\\033Ptmux;\\033\\033]1337;RustimEdit=%s\\007\\033\\\\" "$payload"',
+    '    printf "\\033Ptmux;\\033\\033]1337;KestEdit=%s\\007\\033\\\\" "$payload"',
     "  else",
-    '    printf "\\033]1337;RustimEdit=%s\\007" "$payload"',
+    '    printf "\\033]1337;KestEdit=%s\\007" "$payload"',
     "  fi",
     "done",
   }, "\n") .. "\n"
@@ -1930,7 +1930,7 @@ end
 --- One-line POSIX shell function users can paste into any remote shell without
 --- installing any file on the remote machine.
 function M.redit_oneliner()
-  return 'redit() { h=$(uname -n); for a in "$@"; do case "$a" in /*) p=$a;; *) p="$(pwd -P)/$a";; esac; printf "\\033]1337;RustimEdit=%s;%s;%s\\007" "$RUSTIM_NONCE" "$h" "$p"; done; }'
+  return 'redit() { h=$(uname -n); for a in "$@"; do case "$a" in /*) p=$a;; *) p="$(pwd -P)/$a";; esac; printf "\\033]1337;KestEdit=%s;%s;%s\\007" "$KEST_NONCE" "$h" "$p"; done; }'
 end
 
 --- Register a terminal buffer as an active remote shell (also used by tests).
@@ -1966,7 +1966,7 @@ function M.handle_osc(bufnr, seq, opts)
   -- 1. Handshake: capture the remote `uname -n` ONCE at connect time.
   -- Note: never put literal `\000` inside a LuaJIT `[...]` character class
   -- (throws 'malformed pattern'); check control chars separately using `%z`.
-  local h_nonce, h_host = seq:match("^\27%]1337;RustimHello=([0-9a-f]+);(.+)$")
+  local h_nonce, h_host = seq:match("^\27%]1337;KestHello=([0-9a-f]+);(.+)$")
   if h_nonce then
     if h_nonce ~= shell.nonce then
       return false, "bad_nonce"
@@ -1981,8 +1981,8 @@ function M.handle_osc(bufnr, seq, opts)
     return true, "hello:" .. h_host
   end
 
-  -- 2. Live remote cwd update: RustimCwd=<nonce>;<uname -n>;<cwd>
-  local c_nonce, c_host, c_dir = seq:match("^\27%]1337;RustimCwd=([0-9a-f]+);([^;]+);(.+)$")
+  -- 2. Live remote cwd update: KestCwd=<nonce>;<uname -n>;<cwd>
+  local c_nonce, c_host, c_dir = seq:match("^\27%]1337;KestCwd=([0-9a-f]+);([^;]+);(.+)$")
   if c_nonce then
     if c_nonce ~= shell.nonce then return false, "bad_nonce" end
     if not shell.remote_host or c_host ~= shell.remote_host then return false, "host_mismatch" end
@@ -1991,10 +1991,10 @@ function M.handle_osc(bufnr, seq, opts)
     return true, "cwd:" .. c_dir
   end
 
-  -- 3. Edit request: RustimEdit=<nonce>;<uname -n>;<abs path>
-  local nonce, rhost, rpath = seq:match("^\27%]1337;RustimEdit=([0-9a-f]+);([^;]+);(.+)$")
+  -- 3. Edit request: KestEdit=<nonce>;<uname -n>;<abs path>
+  local nonce, rhost, rpath = seq:match("^\27%]1337;KestEdit=([0-9a-f]+);([^;]+);(.+)$")
   if not nonce then
-    return false, "not_rustim_osc"
+    return false, "not_kest_osc"
   end
   if nonce ~= shell.nonce then
     return false, "bad_nonce"
@@ -2044,7 +2044,7 @@ function M.handle_osc(bufnr, seq, opts)
 end
 
 --- Build the zero-file remote shell bootstrap for `:RemoteShell`.
---- Injects `redit()` (and live `RustimCwd` tracking on bash) purely in memory
+--- Injects `redit()` (and live `KestCwd` tracking on bash) purely in memory
 --- via `/dev/fd/3` (bash/sh/dash) or `-C` (fish), writing ZERO files to disk on
 --- the remote machine. Falls back cleanly for shells that disallow fd rcfiles.
 ---@param nonce string
@@ -2058,11 +2058,11 @@ function M._shell_bootstrap(nonce)
     '  if [ "$#" -eq 0 ]; then set -- "."; fi',
     '  for _a in "$@"; do',
     '    case "$_a" in /*) _p=$_a;; *) _p="$(pwd -P)/$_a";; esac',
-    '    _pl="${RUSTIM_NONCE};${_h};${_p}"',
+    '    _pl="${KEST_NONCE};${_h};${_p}"',
     '    if [ -n "${TMUX:-}" ]; then',
-    '      printf "\\033Ptmux;\\033\\033]1337;RustimEdit=%s\\007\\033\\\\" "$_pl"',
+    '      printf "\\033Ptmux;\\033\\033]1337;KestEdit=%s\\007\\033\\\\" "$_pl"',
     '    else',
-    '      printf "\\033]1337;RustimEdit=%s\\007" "$_pl"',
+    '      printf "\\033]1337;KestEdit=%s\\007" "$_pl"',
     '    fi',
     '  done',
     '}',
@@ -2082,15 +2082,15 @@ function M._shell_bootstrap(nonce)
     '  . "$HOME/.bashrc"',
     'fi',
     fn_body,
-    '__rustim_cwd() { printf "\\033]1337;RustimCwd=%s;%s;%s\\007" "$RUSTIM_NONCE" "$(uname -n)" "$(pwd -P)"; }',
-    'PROMPT_COMMAND="__rustim_cwd${PROMPT_COMMAND:+;$PROMPT_COMMAND}"',
+    '__kest_cwd() { printf "\\033]1337;KestCwd=%s;%s;%s\\007" "$KEST_NONCE" "$(uname -n)" "$(pwd -P)"; }',
+    'PROMPT_COMMAND="__kest_cwd${PROMPT_COMMAND:+;$PROMPT_COMMAND}"',
     'exec 3<&-',
   }, "\n")
 
   local fish_init =
     'function redit; set -l h (uname -n); if test (count $argv) -eq 0; set argv "."; end; ' ..
     'for a in $argv; if string match -q "/*" -- $a; set p $a; else; set p (pwd -P)"/"$a; end; ' ..
-    'printf "\\033]1337;RustimEdit=%s;%s;%s\\007" "$RUSTIM_NONCE" "$h" "$p"; end; end'
+    'printf "\\033]1337;KestEdit=%s;%s;%s\\007" "$KEST_NONCE" "$h" "$p"; end; end'
 
   local sh_rc = table.concat({
     fn_body,
@@ -2098,48 +2098,48 @@ function M._shell_bootstrap(nonce)
   }, "\n")
 
   local zsh_env = table.concat({
-    'if [ -n "$RUSTIM_HAD_ZDOTDIR" ]; then ZDOTDIR=$RUSTIM_ORIG_ZDOTDIR; else unset ZDOTDIR; fi',
+    'if [ -n "$KEST_HAD_ZDOTDIR" ]; then ZDOTDIR=$KEST_ORIG_ZDOTDIR; else unset ZDOTDIR; fi',
     '_rf=${ZDOTDIR:-$HOME}/.zshenv',
     'if [ -r "$_rf" ]; then . "$_rf"; fi',
-    'if [ "${ZDOTDIR+1}" = 1 ]; then RUSTIM_ORIG_ZDOTDIR=$ZDOTDIR; RUSTIM_HAD_ZDOTDIR=1; else RUSTIM_ORIG_ZDOTDIR=; RUSTIM_HAD_ZDOTDIR=; fi',
-    'ZDOTDIR=$RUSTIM_ZDOT',
+    'if [ "${ZDOTDIR+1}" = 1 ]; then KEST_ORIG_ZDOTDIR=$ZDOTDIR; KEST_HAD_ZDOTDIR=1; else KEST_ORIG_ZDOTDIR=; KEST_HAD_ZDOTDIR=; fi',
+    'ZDOTDIR=$KEST_ZDOT',
     'unset _rf',
   }, "\n")
 
   local zsh_prof = table.concat({
-    'if [ -n "$RUSTIM_HAD_ZDOTDIR" ]; then ZDOTDIR=$RUSTIM_ORIG_ZDOTDIR; else unset ZDOTDIR; fi',
+    'if [ -n "$KEST_HAD_ZDOTDIR" ]; then ZDOTDIR=$KEST_ORIG_ZDOTDIR; else unset ZDOTDIR; fi',
     '_rf=${ZDOTDIR:-$HOME}/.zprofile',
     'if [ -r "$_rf" ]; then . "$_rf"; fi',
-    'if [ "${ZDOTDIR+1}" = 1 ]; then RUSTIM_ORIG_ZDOTDIR=$ZDOTDIR; RUSTIM_HAD_ZDOTDIR=1; else RUSTIM_ORIG_ZDOTDIR=; RUSTIM_HAD_ZDOTDIR=; fi',
-    'ZDOTDIR=$RUSTIM_ZDOT',
+    'if [ "${ZDOTDIR+1}" = 1 ]; then KEST_ORIG_ZDOTDIR=$ZDOTDIR; KEST_HAD_ZDOTDIR=1; else KEST_ORIG_ZDOTDIR=; KEST_HAD_ZDOTDIR=; fi',
+    'ZDOTDIR=$KEST_ZDOT',
     'unset _rf',
   }, "\n")
 
   local zsh_rc = table.concat({
-    'if [ -n "$RUSTIM_HAD_ZDOTDIR" ]; then ZDOTDIR=$RUSTIM_ORIG_ZDOTDIR; else unset ZDOTDIR; fi',
-    '[ -n "$RUSTIM_ZDOT" ] && rm -rf -- "$RUSTIM_ZDOT"',
-    'unset RUSTIM_ZDOT RUSTIM_ORIG_ZDOTDIR RUSTIM_HAD_ZDOTDIR',
+    'if [ -n "$KEST_HAD_ZDOTDIR" ]; then ZDOTDIR=$KEST_ORIG_ZDOTDIR; else unset ZDOTDIR; fi',
+    '[ -n "$KEST_ZDOT" ] && rm -rf -- "$KEST_ZDOT"',
+    'unset KEST_ZDOT KEST_ORIG_ZDOTDIR KEST_HAD_ZDOTDIR',
     '_rf=${ZDOTDIR:-$HOME}/.zshrc',
     'if [ -r "$_rf" ]; then . "$_rf"; fi',
     'unset _rf',
     fn_body,
-    '__rustim_cwd() { printf "\\033]1337;RustimCwd=%s;%s;%s\\007" "$RUSTIM_NONCE" "$(uname -n)" "$(pwd -P)"; }',
-    'precmd_functions+=(__rustim_cwd)',
+    '__kest_cwd() { printf "\\033]1337;KestCwd=%s;%s;%s\\007" "$KEST_NONCE" "$(uname -n)" "$(pwd -P)"; }',
+    'precmd_functions+=(__kest_cwd)',
   }, "\n")
 
   local script = table.concat({
-    'RUSTIM_NONCE=' .. M.sh_quote(nonce),
-    'export RUSTIM_NONCE',
-    'printf "\\033]1337;RustimHello=%s;%s\\007" "$RUSTIM_NONCE" "$(uname -n)"',
-    'printf "\\033]1337;RustimCwd=%s;%s;%s\\007" "$RUSTIM_NONCE" "$(uname -n)" "$(pwd -P)"',
+    'KEST_NONCE=' .. M.sh_quote(nonce),
+    'export KEST_NONCE',
+    'printf "\\033]1337;KestHello=%s;%s\\007" "$KEST_NONCE" "$(uname -n)"',
+    'printf "\\033]1337;KestCwd=%s;%s;%s\\007" "$KEST_NONCE" "$(uname -n)" "$(pwd -P)"',
     'sh_bin="${SHELL:-/bin/sh}"',
     'sh_name="${sh_bin##*/}"',
     'case "$sh_name" in',
     '  bash)',
     '    if ( [ -r /dev/fd/3 ] ) 3</dev/null 2>/dev/null || [ -d /proc/self/fd ]; then',
-    '      exec "$sh_bin" --rcfile /dev/fd/3 -i 3<<\'__RUSTIM_RC__\'',
+    '      exec "$sh_bin" --rcfile /dev/fd/3 -i 3<<\'__KEST_RC__\'',
     bash_rc,
-    '__RUSTIM_RC__',
+    '__KEST_RC__',
     '    fi',
     '    exec "$sh_bin" -l ;;',
     '  zsh)',
@@ -2147,25 +2147,25 @@ function M._shell_bootstrap(nonce)
     '    _ou=$(umask); umask 077',
     '    _i=0; _zd=""',
     '    while [ "$_i" -lt 64 ]; do',
-    '      _c="$_tb/.rustim.zdot.$$.$_i"',
+    '      _c="$_tb/.kest.zdot.$$.$_i"',
     '      if mkdir "$_c" 2>/dev/null; then _zd=$_c; break; fi',
     '      _i=$((_i + 1))',
     '    done',
     '    umask "$_ou"',
     '    if [ -n "$_zd" ]; then',
-    '      RUSTIM_ZDOT=$_zd',
-    '      RUSTIM_ORIG_ZDOTDIR=${ZDOTDIR-}',
-    '      RUSTIM_HAD_ZDOTDIR=${ZDOTDIR+1}',
-    '      export RUSTIM_ZDOT RUSTIM_ORIG_ZDOTDIR RUSTIM_HAD_ZDOTDIR',
-    '      cat > "$_zd/.zshenv" <<\'__RUSTIM_ZENV__\'',
+    '      KEST_ZDOT=$_zd',
+    '      KEST_ORIG_ZDOTDIR=${ZDOTDIR-}',
+    '      KEST_HAD_ZDOTDIR=${ZDOTDIR+1}',
+    '      export KEST_ZDOT KEST_ORIG_ZDOTDIR KEST_HAD_ZDOTDIR',
+    '      cat > "$_zd/.zshenv" <<\'__KEST_ZENV__\'',
     zsh_env,
-    '__RUSTIM_ZENV__',
-    '      cat > "$_zd/.zprofile" <<\'__RUSTIM_ZPROF__\'',
+    '__KEST_ZENV__',
+    '      cat > "$_zd/.zprofile" <<\'__KEST_ZPROF__\'',
     zsh_prof,
-    '__RUSTIM_ZPROF__',
-    '      cat > "$_zd/.zshrc" <<\'__RUSTIM_ZRC__\'',
+    '__KEST_ZPROF__',
+    '      cat > "$_zd/.zshrc" <<\'__KEST_ZRC__\'',
     zsh_rc,
-    '__RUSTIM_ZRC__',
+    '__KEST_ZRC__',
     '      if [ -t 0 ]; then ZDOTDIR="$_zd" exec "$sh_bin" -l -i; else ZDOTDIR="$_zd" exec "$sh_bin" -l -i +Z; fi',
     '    fi',
     '    exec "$sh_bin" -l ;;',
@@ -2173,9 +2173,9 @@ function M._shell_bootstrap(nonce)
     '    exec "$sh_bin" -C ' .. M.sh_quote(fish_init) .. ' ;;',
     '  sh|dash|ash)',
     '    if ( [ -r /dev/fd/3 ] ) 3</dev/null 2>/dev/null || [ -d /proc/self/fd ]; then',
-    '      ENV=/dev/fd/3 exec "$sh_bin" -i 3<<\'__RUSTIM_RC__\'',
+    '      ENV=/dev/fd/3 exec "$sh_bin" -i 3<<\'__KEST_RC__\'',
     sh_rc,
-    '__RUSTIM_RC__',
+    '__KEST_RC__',
     '    fi',
     '    exec "$sh_bin" -l ;;',
     '  *)',
@@ -2195,13 +2195,13 @@ local function encode_printf_octal(s)
 end
 
 --- Open an interactive SSH session inside a Neovim `:terminal` buffer over the
---- shared ControlMaster socket, armed with a random `RUSTIM_NONCE` and zero-file
+--- shared ControlMaster socket, armed with a random `KEST_NONCE` and zero-file
 --- in-memory `redit` injection.
 ---@param host_arg string
 function M.open_shell(host_arg)
   local spec, err = M.parse_host(host_arg)
   if not spec then
-    vim.notify("rustim RemoteShell: " .. err, vim.log.levels.ERROR)
+    vim.notify("kest RemoteShell: " .. err, vim.log.levels.ERROR)
     return
   end
   pcall(function() require("config.remote_hosts").record(spec) end)
@@ -2215,7 +2215,7 @@ function M.open_shell(host_arg)
 
   vim.cmd("enew")
   local bufnr = vim.api.nvim_get_current_buf()
-  vim.b[bufnr].rustim_remote_shell = true
+  vim.b[bufnr].kest_remote_shell = true
   M._register_shell(bufnr, spec, nonce, nil)
   vim.fn.termopen(cmd, {
     on_exit = function()
@@ -2226,7 +2226,7 @@ function M.open_shell(host_arg)
 end
 
 --- Parse a browse target (`user@host`, `user@host:port`, `user@host:/dir`,
---- `user@host#port:/dir`, or `rustim-ssh://...`).
+--- `user@host#port:/dir`, or `kest-ssh://...`).
 ---@param input string
 ---@return table|nil, string|nil
 local function default_browse_dir(spec)
@@ -2273,16 +2273,16 @@ end
 local REMOTE_PATH_GUARD = table.concat({
   'case "$t" in',
   "  /*) ;;",
-  '  *) printf "RUSTIM_ERR=REFUSED not an absolute path\\n" >&2; exit 32 ;;',
+  '  *) printf "KEST_ERR=REFUSED not an absolute path\\n" >&2; exit 32 ;;',
   "esac",
   'case "$t" in',
-  '  /|*/|*/.|*/..|*/./*|*/../*) printf "RUSTIM_ERR=REFUSED %s\\n" "$t" >&2; exit 32 ;;',
+  '  /|*/|*/.|*/..|*/./*|*/../*) printf "KEST_ERR=REFUSED %s\\n" "$t" >&2; exit 32 ;;',
   "esac",
 }, "\n")
 
 local function remote_err(res, fallback)
   local msg = (res.stderr or ""):gsub("%s+$", "")
-  msg = msg:gsub("RUSTIM_ERR=%u+%s*", "")
+  msg = msg:gsub("KEST_ERR=%u+%s*", "")
   if msg == "" then msg = fallback .. " (exit " .. tostring(res.code) .. ")" end
   return msg
 end
@@ -2298,7 +2298,7 @@ function M.remote_probe(spec)
     'if [ -L "$t" ]; then echo L',
     'elif [ -d "$t" ]; then n=$(find "$t" 2>/dev/null | wc -l); echo "D $n"',
     'elif [ -e "$t" ]; then echo F',
-    'else printf "RUSTIM_ERR=MISSING no such file or folder\\n" >&2; exit 33; fi',
+    'else printf "KEST_ERR=MISSING no such file or folder\\n" >&2; exit 33; fi',
   }, "\n")
   local res = run_remote_script(spec, script, nil)
   if res.code ~= 0 then return { ok = false, err = remote_err(res, "probe failed") } end
@@ -2324,11 +2324,11 @@ function M.remote_delete(spec, kind)
     REMOTE_PATH_GUARD,
     'h=$(cd -- "$HOME" 2>/dev/null && pwd -P)',
     'if [ -L "$t" ]; then k=L; elif [ -d "$t" ]; then k=D; elif [ -e "$t" ]; then k=F; else k=; fi',
-    '[ -n "$k" ] || { printf "RUSTIM_ERR=MISSING no such file or folder\\n" >&2; exit 33; }',
-    '[ "$k" = "$want" ] || { printf "RUSTIM_ERR=CHANGED it changed since you confirmed; nothing deleted\\n" >&2; exit 36; }',
+    '[ -n "$k" ] || { printf "KEST_ERR=MISSING no such file or folder\\n" >&2; exit 33; }',
+    '[ "$k" = "$want" ] || { printf "KEST_ERR=CHANGED it changed since you confirmed; nothing deleted\\n" >&2; exit 36; }',
     'if [ "$k" = D ]; then',
     '  p=$(cd -P -- "$t" 2>/dev/null && pwd -P) || exit 37',
-    '  case "$h/" in "$p"/*) printf "RUSTIM_ERR=REFUSED that folder holds your home folder\\n" >&2; exit 32 ;; esac',
+    '  case "$h/" in "$p"/*) printf "KEST_ERR=REFUSED that folder holds your home folder\\n" >&2; exit 32 ;; esac',
     '  [ "$p" != / ] || exit 32',
     '  rm -rf -- "$t"',
     "else",
@@ -2360,12 +2360,12 @@ function M.remote_create(dir_spec, name, is_folder)
   if is_folder then
     vim.list_extend(lines, {
       'if [ -d "$t" ]; then echo EXISTS; exit 0; fi',
-      'if [ -e "$t" ] || [ -L "$t" ]; then printf "RUSTIM_ERR=EXISTS a file with that name exists\\n" >&2; exit 34; fi',
+      'if [ -e "$t" ] || [ -L "$t" ]; then printf "KEST_ERR=EXISTS a file with that name exists\\n" >&2; exit 34; fi',
       'mkdir -p -- "$t" || exit 35',
     })
   else
     vim.list_extend(lines, {
-      'if [ -e "$t" ] || [ -L "$t" ]; then printf "RUSTIM_ERR=EXISTS already exists\\n" >&2; exit 34; fi',
+      'if [ -e "$t" ] || [ -L "$t" ]; then printf "KEST_ERR=EXISTS already exists\\n" >&2; exit 34; fi',
       'mkdir -p -- "$(dirname -- "$t")" || exit 35',
       '( set -C; : > "$t" ) || exit 35',
     })
@@ -2453,7 +2453,7 @@ local function browse_picker(spec, res)
       local function load(dir, select_name)
         local r = M.list_dir(at(dir))
         if not r.ok then
-          vim.notify("rustim RemoteBrowse: " .. tostring(r.err), vim.log.levels.ERROR)
+          vim.notify("kest RemoteBrowse: " .. tostring(r.err), vim.log.levels.ERROR)
           return false
         end
         cur.dir, cur.items = r.dir, M._browse_items(r)
@@ -2499,7 +2499,7 @@ local function browse_picker(spec, res)
           if input == nil then return end
           local r = M.remote_create(at(cur.dir), input, is_folder)
           if not r.ok then
-            vim.notify("rustim RemoteBrowse: " .. tostring(r.err), vim.log.levels.ERROR)
+            vim.notify("kest RemoteBrowse: " .. tostring(r.err), vim.log.levels.ERROR)
             return
           end
           local first = r.path:sub(#((cur.dir == "/" and "" or cur.dir) .. "/") + 1):match("^[^/]+")
@@ -2518,7 +2518,7 @@ local function browse_picker(spec, res)
         end
         local probe = M.remote_probe(at(item.path))
         if not probe.ok then
-          vim.notify("rustim RemoteBrowse: " .. tostring(probe.err), vim.log.levels.ERROR)
+          vim.notify("kest RemoteBrowse: " .. tostring(probe.err), vim.log.levels.ERROR)
           return
         end
         local question = fsops.confirm_text({ { name = item.name, kind = probe.kind, items = probe.items } })
@@ -2529,7 +2529,7 @@ local function browse_picker(spec, res)
           end
           local r = M.remote_delete(at(item.path), probe.kind)
           if not r.ok then
-            vim.notify("rustim RemoteBrowse: " .. tostring(r.err), vim.log.levels.ERROR)
+            vim.notify("kest RemoteBrowse: " .. tostring(r.err), vim.log.levels.ERROR)
             return
           end
           vim.notify("Deleted: " .. item.path)
@@ -2563,13 +2563,13 @@ function M.browse(spec_or_str)
     spec = spec_or_str
   end
   if not spec then
-    vim.notify("rustim RemoteBrowse: " .. tostring(err), vim.log.levels.ERROR)
+    vim.notify("kest RemoteBrowse: " .. tostring(err), vim.log.levels.ERROR)
     return
   end
 
   local res = M.list_dir(spec)
   if not res.ok then
-    vim.notify("rustim RemoteBrowse: " .. res.err, vim.log.levels.ERROR)
+    vim.notify("kest RemoteBrowse: " .. res.err, vim.log.levels.ERROR)
     return
   end
   record_dir(spec, res.dir)
@@ -2596,24 +2596,24 @@ function M.install_helper(host_arg)
     end
   end
   if not spec then
-    vim.notify("rustim RemoteInstallHelper: " .. tostring(err), vim.log.levels.ERROR)
+    vim.notify("kest RemoteInstallHelper: " .. tostring(err), vim.log.levels.ERROR)
     return
   end
 
   -- Ensure ~/.local/bin exists on the remote host before writing.
   local mk = run_remote_script(spec, 'mkdir -p "$HOME/.local/bin"', nil)
   if mk.code ~= 0 then
-    vim.notify("rustim RemoteInstallHelper: failed to create ~/.local/bin: " .. mk.stderr, vim.log.levels.ERROR)
+    vim.notify("kest RemoteInstallHelper: failed to create ~/.local/bin: " .. mk.stderr, vim.log.levels.ERROR)
     return
   end
 
   spec.path = ".local/bin/redit"
   local res = M.write_remote(spec, M.redit_script(), { force = true, chmod = "755" })
   if not res.ok then
-    vim.notify("rustim RemoteInstallHelper: " .. res.err, vim.log.levels.ERROR)
+    vim.notify("kest RemoteInstallHelper: " .. res.err, vim.log.levels.ERROR)
     return
   end
-  vim.notify("rustim: installed ~/.local/bin/redit on " .. spec.host .. " (ensure ~/.local/bin is in PATH)")
+  vim.notify("kest: installed ~/.local/bin/redit on " .. spec.host .. " (ensure ~/.local/bin is in PATH)")
 end
 
 --------------------------------------------------------------------------------
@@ -3081,7 +3081,7 @@ function M.setup()
   if initialized then return end
   initialized = true
 
-  local aug = vim.api.nvim_create_augroup("rustim_remote_ssh", { clear = true })
+  local aug = vim.api.nvim_create_augroup("kest_remote_ssh", { clear = true })
 
   vim.api.nvim_create_autocmd("BufReadCmd", {
     group = aug,
@@ -3166,7 +3166,7 @@ function M.setup()
     local uri = vim.api.nvim_buf_get_name(bufnr)
     local spec, err = M.parse_uri(uri)
     if not spec then
-      vim.notify("RemoteWriteSudo: current buffer is not a rustim-ssh:// buffer (" .. tostring(err) .. ")", vim.log.levels.ERROR)
+      vim.notify("RemoteWriteSudo: current buffer is not a kest-ssh:// buffer (" .. tostring(err) .. ")", vim.log.levels.ERROR)
       return
     end
     local mirror = new_mirror_path()
@@ -3210,9 +3210,9 @@ function M.setup()
       root_confirmed = prev.root_confirmed,
       gen = (prev.gen or 0) + 1,
     }
-    vim.b[bufnr].rustim_remote_changed = nil
+    vim.b[bufnr].kest_remote_changed = nil
     vim.bo[bufnr].modified = false
-    vim.notify(string.format("rustim remote (sudo): wrote %s:%s (%d bytes)", spec.host, spec.path, #data))
+    vim.notify(string.format("kest remote (sudo): wrote %s:%s (%d bytes)", spec.host, spec.path, #data))
   end, { bang = true, desc = "Write current remote buffer via remote sudo -S (:RemoteForget clears cached password)" })
 
   local function host_arg_or_current(arg, cmd)
@@ -3232,13 +3232,13 @@ function M.setup()
     local spec = host_arg_or_current(o.args, "RemoteConnect")
     if not spec then return end
     if M.master_alive(spec) then
-      vim.notify("rustim remote: already connected")
+      vim.notify("kest remote: already connected")
       return
     end
     -- A key/agent login needs no prompt; otherwise log in interactively.
     local res = run_remote_script(spec, "true", nil, { no_login = true })
     if res.code == 0 then
-      vim.notify("rustim remote: connected")
+      vim.notify("kest remote: connected")
     elseif not M.login(spec) and not M._needs_login(res.stderr) then
       vim.notify("RemoteConnect: " .. vim.trim(res.stderr or ""), vim.log.levels.ERROR)
     end
@@ -3248,9 +3248,9 @@ function M.setup()
     local spec = host_arg_or_current(o.args, "RemoteDisconnect")
     if not spec then return end
     if M.disconnect(spec) then
-      vim.notify("rustim remote: disconnected")
+      vim.notify("kest remote: disconnected")
     else
-      vim.notify("rustim remote: no open connection", vim.log.levels.WARN)
+      vim.notify("kest remote: no open connection", vim.log.levels.WARN)
     end
   end, { nargs = "?", desc = "Close the shared SSH connection to a host" })
 
@@ -3305,7 +3305,7 @@ function M.setup()
 
   vim.api.nvim_create_user_command("RemoteShell", function(o)
     M.open_shell(o.args)
-  end, { nargs = 1, desc = "Open an SSH shell in rustim armed for `redit`" })
+  end, { nargs = 1, desc = "Open an SSH shell in kest armed for `redit`" })
 
   vim.api.nvim_create_user_command("RemoteInstallHelper", function(o)
     M.install_helper(o.args)
@@ -3313,7 +3313,7 @@ function M.setup()
 
   vim.api.nvim_create_user_command("RemoteForget", function()
     M.forget_credentials()
-    vim.notify("rustim remote: cleared cached elevation passwords")
+    vim.notify("kest remote: cleared cached elevation passwords")
   end, { desc = "Clear in-memory remote elevation passwords" })
 
   vim.api.nvim_create_user_command("RemoteHelperSnippet", function()

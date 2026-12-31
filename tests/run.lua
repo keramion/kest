@@ -56,9 +56,9 @@ test("all Lua files compile cleanly without syntax errors", function()
       end
     end
   end
-  for name, t in vim.fs.dir(root .. "/lua/rustim", { depth = 5 }) do
+  for name, t in vim.fs.dir(root .. "/lua/kest", { depth = 5 }) do
     if t == "file" and name:match("%.lua$") then
-      files[#files + 1] = root .. "/lua/rustim/" .. name
+      files[#files + 1] = root .. "/lua/kest/" .. name
     end
   end
   truthy(#files >= 14, "expected at least 14 lua files, found " .. #files)
@@ -825,7 +825,7 @@ test("config.projects persists LRU with 0600, rejects remote/root paths, and nev
   projects.reload()
 
   -- Remote URIs and filesystem root are always refused
-  eq(projects.detect_root("rustim-ssh://host/etc/hosts"), nil, "remote URI refused")
+  eq(projects.detect_root("kest-ssh://host/etc/hosts"), nil, "remote URI refused")
   eq(projects.detect_root("scp://host/tmp/x"), nil, "scp URI refused")
   eq(projects.add("/"), nil, "filesystem root refused")
 
@@ -918,7 +918,7 @@ test("projects: open folder as project (typed paths, no glob, refuses /, never t
   local real = function(p) return vim.uv.fs_realpath(p) end
   eq(projects.resolve_typed(base, "foo[1]"), real(base .. "/foo[1]"), "relative typed path, brackets literal")
   eq(projects.resolve_typed("/", base), real(base), "absolute typed path")
-  eq(projects.resolve_typed("/", "rustim-ssh://h/x"), nil, "remote URI refused")
+  eq(projects.resolve_typed("/", "kest-ssh://h/x"), nil, "remote URI refused")
   eq(projects.resolve_typed(base, "missing"), nil, "missing folder")
   local prev = vim.fn.getcwd()
   projects.open_project(base .. "/foo[1]", "none")

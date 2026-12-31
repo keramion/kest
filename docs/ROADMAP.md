@@ -1,13 +1,13 @@
-# rustim roadmap
+# kest roadmap
 
-rustim keeps a short list of "special features": things a plain Neovim config
+kest keeps a short list of "special features": things a plain Neovim config
 does not do. Each one must keep the [security model](../README.md#security-model)
 intact. A feature that would run code from a file or a remote machine without
 your consent does not ship.
 
 ## Shipped
 
-- **Remote editing over plain SSH.** `rustim ssh host` and `:RemoteEdit`. The
+- **Remote editing over plain SSH.** `kest ssh host` and `:RemoteEdit`. The
   remote side needs only `/bin/sh`. See [REMOTE.md](REMOTE.md).
 - **Same editing as root.** Root login, `sudo` and `su` all give the same
   features as a normal user. The first root write in each buffer needs a typed
@@ -26,7 +26,7 @@ These are ideas, not promises. Open an issue to discuss one before you build it.
   trusted there (if a toolchain is present), or a local, read-only, incremental
   mirror of the project that local tools can index. Remote code still never
   runs locally without `:Trust`.
-- **Native Windows.** Today rustim supports Linux (WSL included) and macOS.
+- **Native Windows.** Today kest supports Linux (WSL included) and macOS.
   Windows needs: an installer that is not POSIX sh (PowerShell), launchers
   instead of the `bin/` shell scripts, and a remote-editing transport without
   OpenSSH ControlMaster, which Windows' OpenSSH does not offer. Parts of

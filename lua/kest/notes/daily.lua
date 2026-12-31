@@ -1,8 +1,8 @@
--- Daily note creation/opening and template insertion for rustim notes.
+-- Daily note creation/opening and template insertion for kest notes.
 local platform = require("config.platform")
-local template = require("rustim.notes.template")
-local text = require("rustim.notes.text")
-local vault = require("rustim.notes.vault")
+local template = require("kest.notes.template")
+local text = require("kest.notes.text")
+local vault = require("kest.notes.vault")
 
 local uv = vim.uv
 local M = {}

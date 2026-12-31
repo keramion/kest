@@ -1,4 +1,4 @@
--- rustim: hardened Neovim distribution. Requires Nvim >= 0.12.3 (CVE-2026-11487); running 0.13.
+-- kest: hardened Neovim distribution. Requires Nvim >= 0.12.3 (CVE-2026-11487); running 0.13.
 vim.g.mapleader = " "
 vim.g.maplocalleader = "\\"
 
@@ -15,7 +15,7 @@ require("config.jj").setup()
 require("config.rust_library").setup()
 require("config.ui_select").setup()
 require("config.remote").setup()
-require("rustim.notes").setup()
+require("kest.notes").setup()
 
 -- Bootstrap lazy.nvim (stable tag, not HEAD)
 local lazypath = vim.fn.stdpath("data") .. "/lazy/lazy.nvim"
