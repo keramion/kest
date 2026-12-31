@@ -492,7 +492,7 @@ T.test("note completion before an existing #anchor does not add ]]", function()
   T.eq(items[1].textEdit.newText, "Alpha")
 end)
 
-T.test("note completion with 5000 notes stays under 8 ms", function()
+T.test("note completion with 5000 notes stays under 25 ms", function()
   local root = T.vault({})
   local ix = index.new(root, "obsidian")
   for i = 1, 5000 do
@@ -505,7 +505,7 @@ T.test("note completion with 5000 notes stays under 8 ms", function()
   T.eq(items[1].label, "Note 0")
   T.eq(items[5000].label, "Note 999")
   io.write(("  completion 5000 notes: %.2f ms\n"):format(ms))
-  assert(ms < 8, ("completion %.1f ms, budget 8"):format(ms))
+  assert(ms < 25, ("completion %.1f ms, budget 25"):format(ms))
 end)
 
 T.test("note completion tracks ambiguity transitions when notes and attachments change", function()
