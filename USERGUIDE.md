@@ -77,7 +77,7 @@ Leader = `Space`. Local leader = `\` (no mappings use it).
 | Multi-buffer | `Space s r` | Search & replace in the workspace (grug-far; on a selection: within it) |
 | | `Space s w` / `Space s f` | Search & replace word under cursor / in current file |
 | | `Space x q` / `Space x l` | Toggle quickfix / location list (quicker.nvim, editable) |
-| Notes | `Space n o` / `Space n n` / `Space n d` / `Space n s` | Open note / new note / daily note / search notes (everywhere; see [§10c](#10c-markdown-notes)) |
+| Notes | `Space n o` / `Space n n` / `Space n N` / `Space n d` / `Space n s` | Open note / new note / new note from template / daily note / search notes (everywhere; see [§10c](#10c-markdown-notes)) |
 | | `Space n b` / `Space n t` / `Space n r` | Backlinks / tags / rename note, heading or link target (Markdown buffers) |
 | | `Space n i` / `Space n x` / `Space n v` / `Space n f` | Insert template / toggle checkbox / toggle rendering / switch flavor (Markdown buffers) |
 | jj (trusted repos) | `Space j s` / `Space j l` / `Space j d` | `jj status` / `jj log` / `jj diff` |
@@ -377,6 +377,7 @@ Markdown files get Obsidian-like abilities, written in Lua and built in: no extr
 | | `properties` | Frontmatter properties across the vault |
 | `Space n r` | `rename` | Rename, updating links (see below) |
 | `Space n i` | `template` | Insert a template (`{{title}}`, `{{date}}`, `{{time}}`, `{{date:FORMAT}}`) |
+| `Space n N` | `new_template` | Create a new note from a template (editable target folder, optional frontmatter defaults) |
 | `Space n x` | `checkbox` | `- [ ]` and `- [x]` |
 | `Space n v` | `render` | Toggle live preview |
 | `Space n f` | `flavor [gfm\|obsidian]` | Switch how this vault is read |
@@ -386,7 +387,7 @@ In a note, `gd` follows a link, `K` previews it, `gx` opens a web or mail addres
 
 **Rename.** On a link, `Space n r` renames its target; on a heading, the heading; otherwise this note. You see every change first and confirm it. Save your notes before: a rename never writes over unsaved text. Files that are not open are changed on disk, so `u` cannot take that back; keep the vault under version control.
 
-**Daily notes and templates** follow the vault's Obsidian settings (`.obsidian/daily-notes.json` and `templates.json`: folder, date format, template). Without them, the daily note is `YYYY-MM-DD.md` at the top of the vault and there are no templates. An existing note is never overwritten.
+**Daily notes and templates** follow the vault's Obsidian settings (`.obsidian/daily-notes.json`, `templates.json`, and `app.json` `newFileFolderPath`). Without them, the daily note is `YYYY-MM-DD.md` at the top of the vault and there are no templates. With `Space n N`, a template can set `target_folder` and optional `target_prefix` in its YAML frontmatter: those `target_*` keys are stripped from the created note, and the folder prompt is pre-filled so you can either accept the default route or enter another folder. An existing note is never overwritten.
 
 **Limits.** 20,000 files per vault and 2 MiB per note; folders named `.git`, `.jj`, `.obsidian`, `.trash`, `node_modules` and `target` are skipped. The parser covers everyday Markdown, not all of CommonMark: indented code blocks count as text (a rename also rewrites links there), and emoji codes such as `:smile:` stay as typed. Files opened over SSH are only rendered: they get the rendering toggle (`Space n v`) and the guarded `gx`, no other keys. A rename across files is not one transaction: a failure is reported per file and the files already changed stay changed, so keep the vault under version control. Rewriting a note during rename replaces it via a temp file without `fsync`, preserving only permission bits (extended attributes such as macOS Finder tags, hard-link identity and creation time are dropped), and the pre-rename check narrows but cannot eliminate a concurrent external write race. Daily notes and templates use the configured vault; every other command uses the vault of the current note (a nearer `.git`/`.jj`/`.github` inside a configured vault without `.obsidian` does not split the vault). A note of several thousand lines is re-read once after a typing pause and on save, not on every key. The redraw timings in `tests/notes/bench.lua` measure cached cursor moves; table edits re-measure only the edited table. On filesystems where `realpath` preserves the caller's typed case instead of the on-disk spelling, opening a note under a different case can cause duplicate index entries or miss links during rename.
 

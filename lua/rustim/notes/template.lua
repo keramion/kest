@@ -157,4 +157,80 @@ function M.expand(text, opts)
   return expanded
 end
 
+local function unquote_yaml_scalar(val)
+  local trimmed = val:match("^%s*(.-)%s*$")
+  if #trimmed >= 2 then
+    local first, last = trimmed:sub(1, 1), trimmed:sub(-1)
+    if first == '"' and last == '"' then
+      local inner = trimmed:sub(2, -2)
+      inner = inner:gsub('\\"', '"'):gsub("\\\\", "\\")
+      return inner
+    elseif first == "'" and last == "'" then
+      return trimmed:sub(2, -2):gsub("''", "'")
+    end
+  end
+  return trimmed
+end
+
+--- Extract `target_folder` and `target_prefix` from leading YAML frontmatter,
+--- stripping all `target_*` keys from the returned template text.
+--- Drops the frontmatter wrapper if no non-blank lines remain inside it.
+---@param text string
+---@return { folder?: string, prefix?: string }, string
+function M.extract_target(text)
+  if type(text) ~= "string" then
+    return {}, ""
+  end
+  local eol = text:find("^%-%-%-\r\n") and "\r\n" or nil
+  if not eol and not text:find("^%-%-%-\n") then
+    return {}, text
+  end
+  eol = eol or "\n"
+  local start = 4 + #eol
+  -- Empty frontmatter (`---\n---\n`) closes immediately; do not scan into the body.
+  if text:sub(start, start + 3 + #eol - 1) == "---" .. eol then
+    return {}, text
+  end
+  local close_pos, after_close = text:find(eol .. "---" .. eol, start, true)
+  if not close_pos then
+    local suffix = eol .. "---"
+    if text:sub(-#suffix) == suffix then
+      close_pos = #text - #suffix + 1
+      after_close = #text
+    else
+      return {}, text
+    end
+  end
+
+  local raw_fm = text:sub(start, close_pos - 1)
+  local body = text:sub(after_close + 1)
+  local meta = {}
+  local kept = {}
+  local has_content = false
+
+  for line in (raw_fm .. eol):gmatch("(.-)" .. eol) do
+    local key, val = line:match("^(target_[%w_]+)%s*:%s*(.*)$")
+    if key then
+      local parsed = unquote_yaml_scalar(val)
+      if parsed ~= "" then
+        if key == "target_folder" then
+          meta.folder = parsed
+        elseif key == "target_prefix" then
+          meta.prefix = parsed
+        end
+      end
+    else
+      kept[#kept + 1] = line
+      if line:match("%S") then
+        has_content = true
+      end
+    end
+  end
+
+  if not has_content then
+    return meta, body
+  end
+  return meta, "---" .. eol .. table.concat(kept, eol) .. eol .. "---" .. eol .. body
+end
+
 return M

@@ -226,6 +226,74 @@ local function list_templates(tdir)
   return items
 end
 
+local function resolve_templates_dir(root, real_root)
+  local folder = vault.obsidian_settings(root).templates.folder
+  if not folder or folder == "" then
+    return nil, nil, "no templates folder configured in .obsidian/templates.json"
+  end
+  if vault.has_dot_component(folder) then
+    return nil, nil, "templates folder cannot contain hidden components: " .. folder
+  end
+
+  local tdir = vault.inside(root, folder)
+  local tdir_rel = tdir and rel_under(real_root, tdir) or nil
+  if not tdir_rel or vault.has_dot_component(tdir_rel) then
+    return nil, nil, "templates folder is not allowed: " .. folder
+  end
+  local st = uv.fs_stat(tdir)
+  if not st or st.type ~= "directory" then
+    return nil, nil, "templates folder does not exist: " .. folder
+  end
+  return tdir, tdir_rel, nil
+end
+
+local function normalize_folder(val)
+  if type(val) ~= "string" then
+    return ""
+  end
+  if platform.is_win then
+    val = val:gsub("\\", "/")
+  end
+  val = val:match("^%s*(.-)%s*$")
+  val = val:gsub("^/+", ""):gsub("/+$", "")
+  return val
+end
+
+local function validate_note_title(raw)
+  if type(raw) ~= "string" then
+    return nil, "note title is required"
+  end
+  local title = raw:match("^%s*(.-)%s*$")
+  title = title:gsub("%.md$", "")
+  title = title:match("^%s*(.-)%s*$")
+  if title == "" then
+    return nil, "note title cannot be empty"
+  end
+  if title:find("[/\\%z\1-\31\127]") then
+    return nil, "note title contains invalid characters"
+  end
+  if title == "." or title == ".." or title:sub(1, 1) == "." then
+    return nil, "note title cannot start with '.'"
+  end
+  return title, nil
+end
+
+local function dir_rel_of_path(real_root, path)
+  if type(path) ~= "string" or path == "" then
+    return nil
+  end
+  local real_path = vault.inside(real_root, path) or path
+  local rel = rel_under(real_root, real_path)
+  if not rel then
+    return nil
+  end
+  local dir = vim.fs.dirname(rel)
+  if not dir or dir == "." or dir == "" then
+    return ""
+  end
+  return dir
+end
+
 --- Pick a Markdown file from the configured templates folder with vim.ui.select,
 --- expand its placeholders, and insert it at the cursor of the target buffer.
 ---@param ctx? table
@@ -242,31 +310,18 @@ function M.insert_template(ctx)
     return
   end
 
-  local folder = vault.obsidian_settings(root).templates.folder
-  if not folder or folder == "" then
-    notify("no templates folder configured in .obsidian/templates.json")
-    return
-  end
-  if vault.has_dot_component(folder) then
-    notify("templates folder cannot contain hidden components: " .. folder, vim.log.levels.ERROR)
-    return
-  end
-
-  local tdir = vault.inside(root, folder)
-  local tdir_rel = tdir and rel_under(real_root, tdir) or nil
-  if not tdir_rel or vault.has_dot_component(tdir_rel) then
-    notify("templates folder is not allowed: " .. folder, vim.log.levels.ERROR)
-    return
-  end
-  local st = uv.fs_stat(tdir)
-  if not st or st.type ~= "directory" then
-    notify("templates folder does not exist: " .. folder)
+  local tdir, tdir_rel, terr = resolve_templates_dir(root, real_root)
+  if not tdir then
+    local level = (terr:find("cannot contain", 1, true) or terr:find("not allowed", 1, true))
+      and vim.log.levels.ERROR
+      or vim.log.levels.WARN
+    notify(terr, level)
     return
   end
 
   local items = list_templates(tdir)
   if #items == 0 then
-    notify("no templates found in " .. folder)
+    notify("no templates found in " .. tdir_rel)
     return
   end
 
@@ -314,6 +369,128 @@ function M.insert_template(ctx)
     local col = math.max(0, math.min(cursor[2], #line))
     local lines = vim.split(expanded, "\n", { plain = true })
     vim.api.nvim_buf_set_text(buf, row, col, row, col, lines)
+  end)
+end
+
+--- Pick a template, choose a target folder (defaulting to template frontmatter
+--- `target_folder`, `.obsidian/app.json` newFileFolderPath, or current note's
+--- folder), prompt for a title, create the new note exclusively, and open it.
+---@param ctx? table
+---@param opts? { folder?: string }
+function M.new_from_template(ctx, opts)
+  local root, real_root = resolve_root(ctx)
+  if not root then
+    notify(real_root)
+    return
+  end
+
+  local tdir, tdir_rel, terr = resolve_templates_dir(root, real_root)
+  if not tdir then
+    local level = (terr:find("cannot contain", 1, true) or terr:find("not allowed", 1, true))
+      and vim.log.levels.ERROR
+      or vim.log.levels.WARN
+    notify(terr, level)
+    return
+  end
+
+  local items = list_templates(tdir)
+  if #items == 0 then
+    notify("no templates found in " .. tdir_rel)
+    return
+  end
+
+  local cfg = vault.obsidian_settings(root)
+  local current_dir = dir_rel_of_path(real_root, ctx and ctx.path)
+
+  local function create_in(folder_input, meta, cleaned)
+    local folder = normalize_folder(folder_input)
+    local default_title = meta.prefix or ""
+    vim.ui.input({ prompt = "Note title: ", default = default_title }, function(raw_title)
+      if raw_title == nil then
+        return
+      end
+      local title, title_err = validate_note_title(raw_title)
+      if not title then
+        notify(title_err, vim.log.levels.ERROR)
+        return
+      end
+
+      local rel = (folder ~= "" and (folder .. "/") or "") .. title .. ".md"
+      if vault.has_dot_component(rel) then
+        notify("target path cannot contain hidden components: " .. rel, vim.log.levels.ERROR)
+        return
+      end
+
+      local path, werr = vault.writable(root, rel)
+      if not path then
+        notify("target path is not allowed: " .. tostring(werr or rel), vim.log.levels.ERROR)
+        return
+      end
+
+      local existing = uv.fs_stat(path)
+      if existing then
+        notify("note already exists: " .. rel, vim.log.levels.ERROR)
+        return
+      end
+
+      local expanded, eerr = template.expand(cleaned, { title = title, time = os.time() })
+      if not expanded then
+        notify("cannot expand template: " .. tostring(eerr), vim.log.levels.ERROR)
+        return
+      end
+      if expanded ~= "" and expanded:sub(-1) ~= "\n" then
+        expanded = expanded .. "\n"
+      end
+
+      local ok, cerr = vault.write_new(root, rel, expanded)
+      if not ok then
+        local after = uv.fs_stat(path)
+        if after then
+          notify("note already exists: " .. rel, vim.log.levels.ERROR)
+        else
+          notify("cannot create note: " .. tostring(cerr), vim.log.levels.ERROR)
+        end
+        return
+      end
+
+      vault.show(path)
+    end)
+  end
+
+  vim.ui.select(items, { prompt = "New note from template:" }, function(choice)
+    if choice == nil then
+      return
+    end
+    if type(choice) ~= "string" or choice == "" or vault.has_dot_component(choice) or choice:sub(-3) ~= ".md" then
+      notify("invalid template selection", vim.log.levels.ERROR)
+      return
+    end
+
+    local tpath, rerr = resolve_template_file(root, real_root, tdir_rel .. "/" .. choice, true)
+    if not tpath then
+      notify(rerr, vim.log.levels.ERROR)
+      return
+    end
+
+    local lines, read_err = text.read(tpath)
+    if not lines then
+      notify("cannot read template: " .. tostring(read_err), vim.log.levels.ERROR)
+      return
+    end
+
+    local meta, cleaned = template.extract_target(table.concat(lines, "\n"))
+    if opts and opts.folder ~= nil then
+      create_in(opts.folder, meta, cleaned)
+      return
+    end
+
+    local default_folder = meta.folder or cfg.new_file_folder or current_dir or ""
+    vim.ui.input({ prompt = "Folder (empty = vault root): ", default = default_folder }, function(folder_choice)
+      if folder_choice == nil then
+        return
+      end
+      create_in(folder_choice, meta, cleaned)
+    end)
   end)
 end
 
