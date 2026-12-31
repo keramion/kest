@@ -7,6 +7,7 @@ return {
   bg_dark = "#070c0a",
   bg_alt = "#111b17",
   bg_highlight = "#1c2f28",
+  bg_visual = "#294d40",
   bg_popup = "#0e1714",
   bg_search = "#1e3b2e",
   bg_incsearch = "#4ade80",

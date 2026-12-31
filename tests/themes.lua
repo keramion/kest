@@ -103,6 +103,15 @@ for _, t in ipairs(themes) do
     local cmt_ratio = contrast(p.fg_comment, p.bg)
     truthy(cmt_ratio >= 3.5, string.format("fg_comment/bg contrast too low: %.2f", cmt_ratio))
 
+    local vis_bg = contrast(p.bg_visual, p.bg)
+    truthy(vis_bg >= 1.9, string.format("bg_visual/bg contrast too low: %.2f", vis_bg))
+    local vis_alt = contrast(p.bg_visual, p.bg_alt)
+    truthy(vis_alt >= 1.7, string.format("bg_visual/bg_alt contrast too low: %.2f", vis_alt))
+    local fg_vis = contrast(p.fg, p.bg_visual)
+    truthy(fg_vis >= 7.0, string.format("fg/bg_visual contrast too low: %.2f", fg_vis))
+    local fg_hl = contrast(p.fg, p.bg_highlight)
+    truthy(fg_hl >= 8.0, string.format("fg/bg_highlight contrast too low: %.2f", fg_hl))
+
     for _, accent in ipairs({ "red", "orange", "yellow", "green", "cyan", "blue", "purple", "magenta", "teal" }) do
       local r_bg = contrast(p[accent], p.bg)
       truthy(r_bg >= 5.5, string.format("%s/bg contrast %.2f < 5.5", accent, r_bg))

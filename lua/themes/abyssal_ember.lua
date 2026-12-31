@@ -7,8 +7,9 @@ return {
   bg_dark = "#08090d",
   bg_alt = "#14161f",
   bg_highlight = "#24283b",
+  bg_visual = "#394469",
   bg_popup = "#11131b",
-  bg_search = "#3b2c1a",
+  bg_search = "#4a351e",
   bg_incsearch = "#ff9e64",
 
   -- Foregrounds
