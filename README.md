@@ -197,6 +197,9 @@ export XDG_STATE_HOME=/tmp/nvim-test-state NVIM_LOG_FILE=/tmp/nvim-test.log
 nvim --headless --clean -u NONE -l tests/run.lua
 nvim --headless --clean -u NONE -l tests/themes.lua
 sh tests/notes/run.sh                                 # Markdown notes, in private folders
+# Keep lazy-lock.json untouched when running with a fresh XDG_STATE_HOME:
+mkdir -p "$XDG_STATE_HOME/nvim"
+[ -f "${HOME}/.local/state/nvim/lazy-lock.applied" ] && cp "${HOME}/.local/state/nvim/lazy-lock.applied" "$XDG_STATE_HOME/nvim/"
 nvim --headless -c "luafile tests/integration.lua" -c "qa!"
 nvim --headless -c "luafile tests/rust_e2e.lua" -c "qa!"   # real rust-analyzer, cargo, codelldb; 1-2 min
 ```

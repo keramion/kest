@@ -359,9 +359,9 @@ end
 ---@return boolean
 function M.excluded(rel)
   for dir in rel:gmatch("([^/]+)/") do
-    if EXCLUDED_DIR_SET[dir] then return true end
+    if EXCLUDED_DIR_SET[dir] or dir:sub(1, 2) == "._" then return true end
   end
-  return false
+  return vim.fs.basename(rel):sub(1, 2) == "._"
 end
 
 M.excluded_root = roots.excluded
@@ -369,10 +369,12 @@ M.excluded_root = roots.excluded
 local function split_and_sort(rels)
   local md, other = {}, {}
   for _, rel in ipairs(rels) do
-    if rel:sub(-3) == ".md" then
-      md[#md + 1] = rel
-    else
-      other[#other + 1] = rel
+    if not M.excluded(rel) then
+      if rel:sub(-3) == ".md" then
+        md[#md + 1] = rel
+      else
+        other[#other + 1] = rel
+      end
     end
   end
   table.sort(md)
@@ -408,7 +410,8 @@ local function list_with_fs_dir(real_root, cb)
     depth = math.huge,
     follow = false,
     skip = function(dir_name)
-      return not EXCLUDED_DIR_SET[vim.fs.basename(dir_name)]
+      local base = vim.fs.basename(dir_name)
+      return not EXCLUDED_DIR_SET[base] and base:sub(1, 2) ~= "._"
     end,
   }
   for name, typ in vim.fs.dir(real_root, opts) do
@@ -417,7 +420,7 @@ local function list_with_fs_dir(real_root, cb)
       local lst = uv.fs_lstat(real_root .. "/" .. name)
       is_file = lst ~= nil and lst.type == "file"
     end
-    if is_file then
+    if is_file and vim.fs.basename(name):sub(1, 2) ~= "._" then
       if platform.is_win then name = name:gsub("\\", "/") end
       rels[#rels + 1] = name
     end
@@ -438,6 +441,9 @@ function M.rg_filters()
     -- Trailing slash skips the folder at any depth without hiding same-named files.
     args[#args + 1] = "!" .. dir .. "/"
   end
+  -- Skip macOS AppleDouble sidecar files created on exFAT/non-APFS volumes.
+  args[#args + 1] = "--glob"
+  args[#args + 1] = "!._*"
   return args
 end
 
