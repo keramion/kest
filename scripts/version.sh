@@ -1,5 +1,5 @@
 #!/bin/sh
-# Print rustim's release version, derived from git history.
+# Print kest's release version, derived from git history.
 #
 #   ./scripts/version.sh            v0.3.12
 #   ./scripts/version.sh --series   0.3
@@ -15,7 +15,7 @@
 # adds one. Merge commits count like any other commit.
 #
 # This runs git, so it is for building and releasing only (scripts/build-release.sh,
-# .github/workflows/release.yml). rustim itself never runs git to learn its
+# .github/workflows/release.yml). kest itself never runs git to learn its
 # version: it reads the VERSION file, which a release bundle carries stamped
 # with the full version.
 

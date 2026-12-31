@@ -1,10 +1,10 @@
--- Telescope pickers for rustim notes with pure entry-list builders kept separate.
+-- Telescope pickers for kest notes with pure entry-list builders kept separate.
 -- Telescope and popup_help are loaded inside picker functions so tests can exercise
 -- the data layer without UI plugins installed.
 local fsops = require("config.fsops")
-local resolve = require("rustim.notes.resolve")
-local text = require("rustim.notes.text")
-local vault = require("rustim.notes.vault")
+local resolve = require("kest.notes.resolve")
+local text = require("kest.notes.text")
+local vault = require("kest.notes.vault")
 
 local M = {}
 
@@ -582,7 +582,7 @@ end
 ---@param ctx table
 function M.search(ctx)
   if ctx and ctx.ix and ctx.ix.partial then
-    notify("needs a vault (open a note inside a vault or set RUSTIM_NOTES_VAULT)")
+    notify("needs a vault (open a note inside a vault or set KEST_NOTES_VAULT)")
     return
   end
   local opts = M.search_opts(ctx)

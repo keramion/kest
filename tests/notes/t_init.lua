@@ -1,5 +1,5 @@
 local T = require("helpers")
-local notes = require("rustim.notes")
+local notes = require("kest.notes")
 
 local uv = vim.uv
 
@@ -22,7 +22,7 @@ local function with_setup(fn)
   vim.g.mapleader = " "
   notes.setup()
   local ok, err = pcall(fn)
-  vim.api.nvim_del_augroup_by_name("rustim.notes")
+  vim.api.nvim_del_augroup_by_name("kest.notes")
   pcall(vim.api.nvim_del_user_command, "Notes")
   for _, key in ipairs({ "o", "n", "d", "s" }) do
     pcall(vim.keymap.del, "n", " n" .. key)
@@ -47,14 +47,14 @@ T.test("setup loads no other notes module before a note is opened", function()
   end
   local loaded = {}
   for name, module in pairs(package.loaded) do
-    if name:find("^rustim%.notes%.") then
+    if name:find("^kest%.notes%.") then
       loaded[name] = module
       package.loaded[name] = nil
     end
   end
   local ok, err = pcall(with_setup, function()
     for name in pairs(package.loaded) do
-      assert(not name:find("^rustim%.notes%."), "loaded at startup: " .. name)
+      assert(not name:find("^kest%.notes%."), "loaded at startup: " .. name)
     end
   end)
   for name, module in pairs(loaded) do
@@ -64,9 +64,9 @@ T.test("setup loads no other notes module before a note is opened", function()
 end)
 
 T.test("setup does nothing when notes are turned off", function()
-  vim.g.rustim_notes = false
+  vim.g.kest_notes = false
   notes.setup()
-  vim.g.rustim_notes = nil
+  vim.g.kest_notes = nil
   T.eq(vim.fn.exists(":Notes"), 0)
 end)
 
@@ -76,7 +76,7 @@ T.test("a note in a vault gets rendering, the server, keys and an index that fol
     local buf = open(root .. "/a.md")
     local state = built(buf)
     T.eq({ state.root, state.rel, state.flavor }, { root, "a.md", "obsidian" })
-    T.eq(#vim.lsp.get_clients({ bufnr = buf, name = "rustim_notes" }), 1)
+    T.eq(#vim.lsp.get_clients({ bufnr = buf, name = "kest_notes" }), 1)
     T.eq(vim.fn.maparg(" nx", "n", false, true).buffer, 1)
     assert(state.ix.docs["sub/b.md"], "vault was not indexed")
 
@@ -132,7 +132,7 @@ T.test("a note directly in HOME is rendered but never indexed", function()
   local ok, err = pcall(with_setup, function()
     local buf = open(root .. "/a.md")
     T.eq(notes.state(buf), { flavor = "gfm" })
-    T.eq(#vim.lsp.get_clients({ bufnr = buf, name = "rustim_notes" }), 0)
+    T.eq(#vim.lsp.get_clients({ bufnr = buf, name = "kest_notes" }), 0)
     wipe(buf)
   end)
   vim.env.HOME = old
@@ -142,7 +142,7 @@ end)
 T.test("a remote buffer is only rendered", function()
   with_setup(function()
     local buf = vim.api.nvim_create_buf(true, false)
-    vim.api.nvim_buf_set_name(buf, "rustim-ssh://host/srv/a.md")
+    vim.api.nvim_buf_set_name(buf, "kest-ssh://host/srv/a.md")
     vim.bo[buf].buftype = "acwrite"
     vim.bo[buf].filetype = "markdown"
     T.eq(notes.state(buf), { flavor = "gfm" })
@@ -254,7 +254,7 @@ T.test("gx is guarded inside a real hover window opened with K", function()
     local buf = open(root .. "/a.md")
     built(buf)
     assert(vim.wait(2000, function()
-      local clients = vim.lsp.get_clients({ bufnr = buf, name = "rustim_notes" })
+      local clients = vim.lsp.get_clients({ bufnr = buf, name = "kest_notes" })
       return #clients == 1 and clients[1].initialized == true
     end), "lsp client not initialized")
 
@@ -357,7 +357,7 @@ T.test("gx refuses a relative link inside a hover window", function()
     local buf = open(root .. "/a.md")
     built(buf)
     assert(vim.wait(2000, function()
-      local clients = vim.lsp.get_clients({ bufnr = buf, name = "rustim_notes" })
+      local clients = vim.lsp.get_clients({ bufnr = buf, name = "kest_notes" })
       return #clients == 1 and clients[1].initialized == true
     end), "lsp client not initialized")
 
@@ -405,28 +405,28 @@ T.test("gx refuses a relative link inside a hover window", function()
   end)
 end)
 
-T.test("saveas into another vault detaches the earlier rustim_notes client", function()
+T.test("saveas into another vault detaches the earlier kest_notes client", function()
   local va = uv.fs_realpath(T.vault({ [".obsidian/app.json"] = "{}", ["a.md"] = "# A\n" }))
   local vb = uv.fs_realpath(T.vault({ [".obsidian/app.json"] = "{}" }))
   with_setup(function()
     local buf = open(va .. "/a.md")
     built(buf)
     assert(vim.wait(1000, function()
-      return #vim.lsp.get_clients({ bufnr = buf, name = "rustim_notes" }) == 1
+      return #vim.lsp.get_clients({ bufnr = buf, name = "kest_notes" }) == 1
     end))
     vim.cmd("silent saveas " .. vim.fn.fnameescape(vb .. "/b.md"))
     assert(vim.wait(1000, function()
-      local clients = vim.lsp.get_clients({ bufnr = buf, name = "rustim_notes" })
+      local clients = vim.lsp.get_clients({ bufnr = buf, name = "kest_notes" })
       return #clients == 1 and clients[1].root_dir == vb
     end))
-    local clients = vim.lsp.get_clients({ bufnr = buf, name = "rustim_notes" })
+    local clients = vim.lsp.get_clients({ bufnr = buf, name = "kest_notes" })
     T.eq(#clients, 1)
     T.eq(clients[1].root_dir, vb)
     wipe(buf)
   end)
 end)
 
-T.test("saveas into HOME detaches the earlier rustim_notes client", function()
+T.test("saveas into HOME detaches the earlier kest_notes client", function()
   local va = uv.fs_realpath(T.vault({ [".obsidian/app.json"] = "{}", ["a.md"] = "hello\n" }))
   local home = uv.fs_realpath(T.vault({}))
   local old_home = vim.env.HOME
@@ -435,11 +435,11 @@ T.test("saveas into HOME detaches the earlier rustim_notes client", function()
     local buf = open(va .. "/a.md")
     built(buf)
     assert(vim.wait(1000, function()
-      return #vim.lsp.get_clients({ bufnr = buf, name = "rustim_notes" }) == 1
+      return #vim.lsp.get_clients({ bufnr = buf, name = "kest_notes" }) == 1
     end))
     vim.cmd("silent saveas " .. vim.fn.fnameescape(home .. "/private.md"))
     vim.wait(300)
-    T.eq(#vim.lsp.get_clients({ bufnr = buf, name = "rustim_notes" }), 0)
+    T.eq(#vim.lsp.get_clients({ bufnr = buf, name = "kest_notes" }), 0)
     T.eq(notes.state(buf).ix, nil)
     wipe(buf)
   end)
@@ -479,7 +479,7 @@ T.test(":Notes flavor re-parses unsaved vault notes and waits for rebuild", func
     T.eq(ix.ready, false, "ix.ready must be false while rebuilding after flavor switch")
 
     local waited_ready = nil
-    local pickers = require("rustim.notes.pickers")
+    local pickers = require("kest.notes.pickers")
     local orig_tags = pickers.tags
     pickers.tags = function(ctx)
       waited_ready = ctx.ix.ready
@@ -495,7 +495,7 @@ T.test(":Notes flavor re-parses unsaved vault notes and waits for rebuild", func
 
     T.eq(waited_ready, true)
     assert(#ix.docs["a.md"].links > 0, "unsaved note was not re-parsed under obsidian flavor")
-    local rename = require("rustim.notes.rename")
+    local rename = require("kest.notes.rename")
     local plan = assert(rename.plan(ix, { kind = "note", from = "b.md", to = "c.md" }))
     assert(plan.edits["a.md"] ~= nil, "rename missed link in unsaved note after flavor switch")
     local res = rename.apply(ix, plan)
@@ -506,8 +506,8 @@ end)
 
 T.test("SSH buffers get only the render key and guarded gx", function()
   local root = uv.fs_realpath(T.vault({ [".obsidian/app.json"] = "{}", ["a.md"] = "# A\n" }))
-  local old_vault = vim.env.RUSTIM_NOTES_VAULT
-  vim.env.RUSTIM_NOTES_VAULT = root
+  local old_vault = vim.env.KEST_NOTES_VAULT
+  vim.env.KEST_NOTES_VAULT = root
   local ok_outer, err_outer = pcall(with_setup, function()
     local seen, prompts, opened = {}, {}, nil
     local orig_notify, orig_input, orig_open = vim.notify, vim.ui.input, vim.ui.open
@@ -529,7 +529,7 @@ T.test("SSH buffers get only the render key and guarded gx", function()
     end
 
     local buf = vim.api.nvim_create_buf(true, false)
-    vim.api.nvim_buf_set_name(buf, "rustim-ssh://host/srv/a.md")
+    vim.api.nvim_buf_set_name(buf, "kest-ssh://host/srv/a.md")
     vim.bo[buf].buftype = "acwrite"
     vim.api.nvim_set_current_buf(buf)
     vim.bo[buf].filetype = "markdown"
@@ -564,7 +564,7 @@ T.test("SSH buffers get only the render key and guarded gx", function()
     wipe(buf)
     assert(ok, err)
   end)
-  vim.env.RUSTIM_NOTES_VAULT = old_vault
+  vim.env.KEST_NOTES_VAULT = old_vault
   assert(ok_outer, err_outer)
 end)
 
@@ -574,28 +574,28 @@ T.test("checkbox passes the buffer flavor profile and rename/new pass changed", 
     local buf = open(root .. "/a.md")
     built(buf)
 
-    local actions = require("rustim.notes.actions")
+    local actions = require("kest.notes.actions")
     local orig_toggle = actions.toggle_task
     local seen_profiles = {}
     actions.toggle_task = function(_, _, profile)
       seen_profiles[#seen_profiles + 1] = profile and profile.name or nil
     end
 
-    local lsp = require("rustim.notes.lsp")
+    local lsp = require("kest.notes.lsp")
     local orig_republish = lsp.republish
     local republished = 0
     lsp.republish = function()
       republished = republished + 1
     end
 
-    local rename = require("rustim.notes.rename")
+    local rename = require("kest.notes.rename")
     local orig_rename_ui = rename.ui
     local rename_ctx = nil
     rename.ui = function(ctx)
       rename_ctx = ctx
     end
 
-    local pickers = require("rustim.notes.pickers")
+    local pickers = require("kest.notes.pickers")
     local orig_create, orig_open_note = pickers.create_note, pickers.open_note
     pickers.create_note = function()
       return "new.md", nil
@@ -639,7 +639,7 @@ T.test("checkbox passes the buffer flavor profile and rename/new pass changed", 
   end)
 end)
 
-T.test("which-key group Notes is registered only when rustim_notes is not false", function()
+T.test("which-key group Notes is registered only when kest_notes is not false", function()
   local specs = dofile("lua/plugins/ui.lua")
   local wk
   for _, spec in ipairs(specs) do
@@ -659,18 +659,18 @@ T.test("which-key group Notes is registered only when rustim_notes is not false"
     return false
   end
 
-  local old = vim.g.rustim_notes
+  local old = vim.g.kest_notes
   local ok, err = pcall(function()
-    vim.g.rustim_notes = false
+    vim.g.kest_notes = false
     T.eq(has_notes_group(wk.opts()), false)
 
-    vim.g.rustim_notes = nil
+    vim.g.kest_notes = nil
     T.eq(has_notes_group(wk.opts()), true)
 
-    vim.g.rustim_notes = { vault = "/tmp" }
+    vim.g.kest_notes = { vault = "/tmp" }
     T.eq(has_notes_group(wk.opts()), true)
   end)
-  vim.g.rustim_notes = old
+  vim.g.kest_notes = old
   assert(ok, err)
 end)
 
@@ -712,18 +712,18 @@ end)
 
 T.test("configured vault is not split by nested repository marker", function()
   local root = uv.fs_realpath(T.vault({ ["a.md"] = "[[n]]\n", ["sub/.git/HEAD"] = "", ["sub/n.md"] = "# N\n" }))
-  local old = vim.g.rustim_notes
-  local old_env = vim.env.RUSTIM_NOTES_VAULT
-  vim.env.RUSTIM_NOTES_VAULT = nil
-  vim.g.rustim_notes = { vault = root }
+  local old = vim.g.kest_notes
+  local old_env = vim.env.KEST_NOTES_VAULT
+  vim.env.KEST_NOTES_VAULT = nil
+  vim.g.kest_notes = { vault = root }
   local ok, err = pcall(with_setup, function()
     local buf = open(root .. "/sub/n.md")
     local st = built(buf)
     T.eq(st.root, root)
     assert(st.ix.docs["a.md"], "outer note must stay in configured vault index")
   end)
-  vim.g.rustim_notes = old
-  vim.env.RUSTIM_NOTES_VAULT = old_env
+  vim.g.kest_notes = old
+  vim.env.KEST_NOTES_VAULT = old_env
   assert(ok, err)
 end)
 

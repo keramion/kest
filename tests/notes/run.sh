@@ -1,10 +1,10 @@
 #!/bin/sh
-# Offline tests for rustim notes:  sh tests/notes/run.sh [module]
+# Offline tests for kest notes:  sh tests/notes/run.sh [module]
 # Every XDG folder and TMPDIR is private and thrown away afterwards, so a test
 # can never read or change the real config, state or trust list.
 set -eu
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)
-sandbox=$(mktemp -d "${TMPDIR:-/tmp}/rustim.XXXXXX")
+sandbox=$(mktemp -d "${TMPDIR:-/tmp}/kest.XXXXXX")
 trap 'rm -rf -- "$sandbox"' EXIT INT TERM
 mkdir "$sandbox/config" "$sandbox/data" "$sandbox/state" "$sandbox/cache" "$sandbox/tmp"
 cd "$root"

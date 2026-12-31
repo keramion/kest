@@ -1,5 +1,5 @@
 #!/bin/sh
-# Check rustim installation health (launcher, PATH, config links, nvim,
+# Check kest installation health (launcher, PATH, config links, nvim,
 # and EDITOR) without changing any files.
 set -eu
 here=$(cd -P -- "$(dirname -- "$0")" && pwd -P)
@@ -11,10 +11,10 @@ for arg in "$@"; do
   esac
 done
 
-if [ "$has_bin_dir" = 0 ] && [ -n "${RUSTIM_BIN_DIR:-}" ]; then
-  phys_bin_dir=$(cd -P -- "$RUSTIM_BIN_DIR" 2>/dev/null && pwd -P || true)
+if [ "$has_bin_dir" = 0 ] && [ -n "${KEST_BIN_DIR:-}" ]; then
+  phys_bin_dir=$(cd -P -- "$KEST_BIN_DIR" 2>/dev/null && pwd -P || true)
   if [ "$phys_bin_dir" != "$here" ]; then
-    exec "$here/../install.sh" --check --bin-dir "$RUSTIM_BIN_DIR" "$@"
+    exec "$here/../install.sh" --check --bin-dir "$KEST_BIN_DIR" "$@"
   fi
 fi
 exec "$here/../install.sh" --check "$@"

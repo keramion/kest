@@ -1,6 +1,6 @@
 local T = require("helpers")
-local index = require("rustim.notes.index")
-local lsp = require("rustim.notes.lsp")
+local index = require("kest.notes.index")
+local lsp = require("kest.notes.lsp")
 
 local function open(path)
   vim.cmd("silent edit! " .. vim.fn.fnameescape(path))
@@ -64,7 +64,7 @@ end
 
 T.test("initialize announces utf-8, trigger characters and definition", function()
   with_client({ ["a.md"] = "x" }, nil, function(client)
-    T.eq(client.name, "rustim_notes")
+    T.eq(client.name, "kest_notes")
     T.eq(client.offset_encoding, "utf-8")
     T.eq(client.server_capabilities.completionProvider.triggerCharacters, { "[", "#", "(", "/" })
     T.eq(client.server_capabilities.definitionProvider, true)
@@ -395,7 +395,7 @@ end)
 
 local function create(client, buf, rel)
   return assert(client:request_sync("workspace/executeCommand", {
-    command = "rustim_notes.createNote",
+    command = "kest_notes.createNote",
     arguments = { rel },
   }, 2000, buf))
 end
@@ -434,7 +434,7 @@ end
 T.test("the action creates the note, indexes it and drops the hints", function()
   with_client({ ["a.md"] = "é [[new]] [[new|again]]" }, nil, function(client, buf, root, ix)
     T.eq(client.server_capabilities.codeActionProvider, { codeActionKinds = { "quickfix" } })
-    T.eq(client.server_capabilities.executeCommandProvider, { commands = { "rustim_notes.createNote" } })
+    T.eq(client.server_capabilities.executeCommandProvider, { commands = { "kest_notes.createNote" } })
     wait_hints(buf, {
       { 0, 3, 10, HINT, "Unresolved link" },
       { 0, 11, 24, HINT, "Unresolved link" },
@@ -582,7 +582,7 @@ T.test("the server spawns no timers after terminate", function()
   assert(ok, err)
 end)
 
-T.test("starting for another root detaches the earlier rustim_notes client", function()
+T.test("starting for another root detaches the earlier kest_notes client", function()
   local va = T.vault({ ["a.md"] = "# A\n" })
   local vb = T.vault({ ["b.md"] = "# B\n" })
   local ix_a = build(va, "obsidian")
@@ -590,12 +590,12 @@ T.test("starting for another root detaches the earlier rustim_notes client", fun
   local buf = open(va .. "/a.md")
   local client_a = attach(buf, ix_a, va)
   local client_b = attach(buf, ix_b, vb)
-  local clients = vim.lsp.get_clients({ bufnr = buf, name = "rustim_notes" })
+  local clients = vim.lsp.get_clients({ bufnr = buf, name = "kest_notes" })
   local ok, err = pcall(function()
     T.eq(#clients, 1)
     T.eq(clients[1].root_dir, vb)
     lsp.detach(buf)
-    T.eq(#vim.lsp.get_clients({ bufnr = buf, name = "rustim_notes" }), 0)
+    T.eq(#vim.lsp.get_clients({ bufnr = buf, name = "kest_notes" }), 0)
   end)
   if not client_a:is_stopped() then
     stop(client_a)
@@ -608,7 +608,7 @@ T.test("starting for another root detaches the earlier rustim_notes client", fun
 end)
 
 T.test("completion and documentSymbol reuse cached parse for unchanged changedtick", function()
-  local parse = require("rustim.notes.parse")
+  local parse = require("kest.notes.parse")
   local root = T.vault({ [".obsidian/app.json"] = "{}", ["a.md"] = "# Title\n\n[[\n" })
   local ix = build(root, "obsidian")
   local buf = open(root .. "/a.md")

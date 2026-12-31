@@ -1,19 +1,19 @@
--- Rename planning for rustim notes.
-local flavor = require("rustim.notes.flavor")
+-- Rename planning for kest notes.
+local flavor = require("kest.notes.flavor")
 local fsops = require("config.fsops")
-local index = require("rustim.notes.index")
-local inline = require("rustim.notes.inline")
-local parse = require("rustim.notes.parse")
-local resolve = require("rustim.notes.resolve")
-local text = require("rustim.notes.text")
-local vault = require("rustim.notes.vault")
+local index = require("kest.notes.index")
+local inline = require("kest.notes.inline")
+local parse = require("kest.notes.parse")
+local resolve = require("kest.notes.resolve")
+local text = require("kest.notes.text")
+local vault = require("kest.notes.vault")
 
 local uv = vim.uv
 local M = {}
 
 local PERM_MASK = tonumber("777", 8)
 local UTF8_BOM = "\239\187\191"
-local TMP_SUFFIX = ".rustim-tmp"
+local TMP_SUFFIX = ".kest-tmp"
 local MAX_TMP_TRIES = 8
 
 local function is_md(s)
@@ -1164,7 +1164,7 @@ local function unsaved_notes(ix, plan)
 end
 
 --- Execute a rename plan in four stages: preflight checks, file move, atomic
---- rewrites via sibling `.rustim-tmp` files, and buffer/index updates.
+--- rewrites via sibling `.kest-tmp` files, and buffer/index updates.
 ---@param ix table
 ---@param plan table
 ---@return { done: string[], failed: { [1]: string, [2]: string }[] }
@@ -1301,7 +1301,7 @@ function M.apply(ix, plan)
     moved = true
   end
 
-  -- (3) Rewrite each affected file via a sibling .rustim-tmp file, preserving mode.
+  -- (3) Rewrite each affected file via a sibling .kest-tmp file, preserving mode.
   local move_had_edits = false
   local other_entries = {}
   for _, entry in ipairs(prepared) do

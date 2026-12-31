@@ -1,20 +1,20 @@
-# rustim
+# kest
 
 **A hardened Neovim distribution for Rust, that can also edit files on machines
 that have no editor at all.**
 
-rustim began as a personal Neovim config and grew into a project of its own.
+kest began as a personal Neovim config and grew into a project of its own.
 It is built on Neovim the way Neovim is built on Vim, and has its own name:
-`rustim --version` says `rustim v0.3.12, Based on NVIM v0.13.0` (see
-[USERGUIDE §1](USERGUIDE.md#rustim-and-neovim)). It
+`kest --version` says `kest v0.3.12, Based on NVIM v0.13.0` (see
+[USERGUIDE §1](USERGUIDE.md#kest-and-neovim)). It
 has three goals:
 
 1. **Safe by default.** Opening a repository must never run code from it. Rust
    tooling (rust-analyzer, rustfmt, cargo, the debugger) starts only in folders
    you have trusted. See [Security model](#security-model).
-2. **Your editor, everywhere.** `rustim ssh myserver` gives you a shell on the
-   server inside rustim. Type `redit file.conf` there and the file opens in your
-   *local* rustim, with your keys, plugins and theme. The server needs nothing
+2. **Your editor, everywhere.** `kest ssh myserver` gives you a shell on the
+   server inside kest. Type `redit file.conf` there and the file opens in your
+   *local* kest, with your keys, plugins and theme. The server needs nothing
    but `/bin/sh`: no nvim, no vim, no python. See [docs/REMOTE.md](docs/REMOTE.md).
 3. **Readable.** Every module explains *why* it does what it does, so you can
    audit it, learn from it, or take parts of it into your own config.
@@ -24,7 +24,7 @@ Requires **Neovim >= 0.12.3** (fix for CVE-2026-11487). Runs the same on Linux
 [USERGUIDE §10d](USERGUIDE.md)). Native Windows is planned, not supported yet:
 see [docs/ROADMAP.md](docs/ROADMAP.md).
 
-You do **not** need Homebrew to install rustim: prebuilt release archives (and
+You do **not** need Homebrew to install kest: prebuilt release archives (and
 `./install.sh --prebuilt`) ship SHA-256-verified Neovim, `tree-sitter` CLI, and
 `blink.cmp` binaries for `macos-x86_64`, `macos-arm64`, `linux-x86_64`, and
 `linux-arm64`.
@@ -41,32 +41,32 @@ You do **not** need Homebrew to install rustim: prebuilt release archives (and
 
 Download the archive for your OS and CPU (`macos-x86_64`, `macos-arm64`,
 `linux-x86_64`, or `linux-arm64`) and `SHA256SUMS` from
-[GitHub Releases](https://github.com/rezaie01/rustim/releases), verify the
+[GitHub Releases](https://github.com/keramion/kest/releases), verify the
 checksum, extract, and run `./install.sh`:
 
 ```sh
 # Verify checksum (Linux: sha256sum -c; macOS: shasum -a 256 -c)
-grep rustim-<version>-macos-x86_64.tar.gz SHA256SUMS | shasum -a 256 -c -
-tar -xzf rustim-<version>-macos-x86_64.tar.gz
-cd rustim-<version>-macos-x86_64
+grep kest-<version>-macos-x86_64.tar.gz SHA256SUMS | shasum -a 256 -c -
+tar -xzf kest-<version>-macos-x86_64.tar.gz
+cd kest-<version>-macos-x86_64
 ./install.sh            # offline: re-checks every bundled binary against deps.lock
-rustim                  # first start installs the pinned plugins
+kest                  # first start installs the pinned plugins
 ```
 
 ### Option 2: From a git checkout
 
 ```sh
-git clone https://github.com/rezaie01/rustim ~/myprojects/rustim
-cd ~/myprojects/rustim
+git clone https://github.com/keramion/kest ~/myprojects/kest
+cd ~/myprojects/kest
 ./install.sh --prebuilt # fetches SHA-256-pinned Neovim, tree-sitter, blink.cmp (no Homebrew)
 # or, if you already have Neovim >= 0.12.3 on PATH and want zero downloads:
 # ./install.sh
-rustim                  # first start installs the pinned plugins
+kest                  # first start installs the pinned plugins
 ```
 
-By default rustim installs **next to** your current Neovim config, not over it.
-It links the checkout to `~/.config/rustim` and puts a `rustim` command into
-`~/.local/bin`. That command runs Neovim with `NVIM_APPNAME=rustim` (and puts
+By default kest installs **next to** your current Neovim config, not over it.
+It links the checkout to `~/.config/kest` and puts a `kest` command into
+`~/.local/bin`. That command runs Neovim with `NVIM_APPNAME=kest` (and puts
 the vendored binaries first on `PATH` when installed with `--prebuilt` or from
 a release archive), so plain `nvim` keeps your old setup.
 
@@ -80,43 +80,48 @@ echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.profile    # bash / sh
 
 | Option | Effect |
 |---|---|
-| `--prebuilt` | Download and SHA-256-verify the pinned Neovim, `tree-sitter` CLI, and `blink.cmp` binaries from `deps.lock` into `~/.local/share/rustim/vendor` (automatic inside a release archive, offline). |
+| `--prebuilt` | Download and SHA-256-verify the pinned Neovim, `tree-sitter` CLI, and `blink.cmp` binaries from `deps.lock` into `~/.local/share/kest/vendor` (automatic inside a release archive, offline). |
 | `--as-default` | Also make it *the* Neovim config: `~/.config/nvim` becomes a link to the checkout. An existing `~/.config/nvim` is moved to `~/.config/nvim.bak.<date>`, never deleted. |
-| `--isolated` | Keep plain `nvim` untouched (only `~/.config/rustim`), skipping the first-time terminal prompt (even with `--copy` or `--prebuilt`). |
+| `--isolated` | Keep plain `nvim` untouched (only `~/.config/kest`), skipping the first-time terminal prompt (even with `--copy` or `--prebuilt`). |
 | `--wizard` | Ask interactively between isolated mode and `--as-default` (and `--prebuilt` if Neovim is missing or too old). |
-| `--check` | Verify Neovim, `~/.config/rustim`, `~/.config/nvim`, launcher, `PATH`, and `$EDITOR` without changing files (also available as `rustim doctor [--bin-dir DIR]`). |
+| `--check` | Verify Neovim, `~/.config/kest`, `~/.config/nvim`, launcher, `PATH`, and `$EDITOR` without changing files (also available as `kest doctor [--bin-dir DIR]`). |
 | `--copy` | Copy the files instead of linking. Updates then need a re-install. |
-| `--bin-dir DIR` | Put the `rustim` command somewhere other than `~/.local/bin`. |
+| `--bin-dir DIR` | Put the `kest` command somewhere other than `~/.local/bin`. |
 | `--dry-run` | Print every step, change nothing. |
-| `--uninstall` | Remove the links (and rustim-managed `vendor/` dir) the installer made. Nothing else is touched. |
+| `--uninstall` | Remove the links (and kest-managed `vendor/` dir) the installer made. Nothing else is touched. |
 
 The installer never overwrites anything it did not create, and downloads
 nothing unless you pass `--prebuilt`.
 
 **Keeping it in a dotfiles repo:** link the checkout instead of copying it, e.g.
-`ln -s ~/myprojects/rustim ~/MyConfigs/nvim`, and let your dotfiles tool link
-`~/.config/nvim` (or `~/.config/rustim`) to that.
+`ln -s ~/myprojects/kest ~/MyConfigs/nvim`, and let your dotfiles tool link
+`~/.config/nvim` (or `~/.config/kest`) to that.
 
 ### Upgrading
 
 - **From a release archive:** unpack the new archive next to the old one (for
   example under `~/.local/opt/`) and run its `./install.sh`. When
-  `~/.config/rustim` and `~/.local/bin/rustim` are symlinks to an earlier
-  rustim release tree, `./install.sh` replaces them in place (`upgrading
+  `~/.config/kest` and `~/.local/bin/kest` are symlinks to an earlier
+  kest release tree, `./install.sh` replaces them in place (`upgrading
   v0.2.0 -> v0.3.0`), updates vendored binaries, and keeps your plugins and
-  state (`~/.local/share/rustim`, `~/.local/state/rustim`). The first start
+  state (`~/.local/share/kest`, `~/.local/state/kest`). The first start
   after the upgrade puts every plugin back on the new `lazy-lock.json` pins
   (installing new ones), without touching the lockfile. Real directories
   and unrelated symlinks are never overwritten.
 - **From a git checkout:** `git pull` (and re-run `./install.sh --prebuilt` if
   `deps.lock` changed).
+- **From an older pre-rebrand install:** isolated XDG paths (`~/.config/kest`,
+  `~/.local/share/kest`, `~/.local/state/kest`), env vars (`KEST_*`), and the
+  SSH keyring service (`kest-ssh`) use the new name. Re-run `./install.sh`,
+  re-run `:RemoteInstallHelper` on remote hosts, and remove old launcher links
+  when done.
 - **On macOS with `codelldb`:** optional, only if you want to debug over SSH or
   in headless sessions — enable macOS Developer Mode once (requires admin:
   `sudo DevToolsSecurity -enable`).
 
 ## Features
 
-- **Remote editing over plain SSH** (`rustim ssh`, `:RemoteEdit`). Details,
+- **Remote editing over plain SSH** (`kest ssh`, `:RemoteEdit`). Details,
   limits and the security model are in [docs/REMOTE.md](docs/REMOTE.md).
 - **Trust-gated Rust IDE**: rust-analyzer, CodeLens run/debug, neotest,
   crates.nvim, codelldb. Nothing runs in an untrusted folder.
@@ -133,15 +138,15 @@ comes next is in **[docs/ROADMAP.md](docs/ROADMAP.md)**.
 
 - `exrc` and `modeline` are off.
 - **Trusted roots** (`lua/config/trust.lua`): `~/dev`, `~/projects`, `~/work`
-  (+ `RUSTIM_TRUSTED_ROOTS=/a:/b`, on Windows `C:\a;D:\b`; the older
-  `NVIM_TRUSTED_ROOTS` is used when `RUSTIM_TRUSTED_ROOTS` is not set).
+  (+ `KEST_TRUSTED_ROOTS=/a:/b`, on Windows `C:\a;D:\b`; the older
+  `NVIM_TRUSTED_ROOTS` is used when `KEST_TRUSTED_ROOTS` is not set).
   Symlinks are resolved. Outside them, `rust-analyzer`, `crates.nvim`,
   `neotest`, `cargo audit/deny`, `rustfmt` on save and `.vscode/launch.json`
   are blocked. (`rustfmt` is a rustup proxy: a repo's `rust-toolchain.toml` can
   point it at a binary inside the repo. It runs from the file's own folder,
   never from Neovim's cwd.)
   You can trust more at runtime. The list is saved in Neovim's state folder
-  (`~/.local/state/rustim/trusted.json`, or `.../nvim/` with `--as-default`):
+  (`~/.local/state/kest/trusted.json`, or `.../nvim/` with `--as-default`):
   `:Trust [dir]` (default cwd, with a heuristic preflight scan), `:TrustFile [file]`,
   `:Untrust [path]` (stops an untrusted `rust-analyzer`/DAP), `:TrustList`.
   Keys: `<leader>Td` trust cwd, `<leader>Tf` trust file, `<leader>Tl` list, `<leader>Ts` status.
@@ -167,7 +172,7 @@ comes next is in **[docs/ROADMAP.md](docs/ROADMAP.md)**.
 - lazy.nvim: LuaRocks disabled, no update checker. `lazy-lock.json` is committed.
 - `blink.cmp` never downloads binaries from inside Neovim (`prebuilt_binaries.download = false`).
   With a release archive or `--prebuilt`, the installer verifies the pinned `deps.lock`
-  SHA-256 digest and places the library in `~/.local/share/rustim/vendor/lib/`;
+  SHA-256 digest and places the library in `~/.local/share/kest/vendor/lib/`;
   without `--prebuilt`, `blink.cmp` is compiled locally with `cargo build --release`.
 - Every prebuilt dependency in `deps.lock` (Neovim, `tree-sitter` CLI, `blink.cmp`) is
   pinned by exact version and SHA-256 digest and refused on mismatch. Release archives
@@ -206,7 +211,7 @@ nvim --headless -c "luafile tests/rust_e2e.lua" -c "qa!"   # real rust-analyzer,
 
 ## Optional
 
-`cargo install cargo-nextest --locked` (not installed by rustim): rustaceanvim
+`cargo install cargo-nextest --locked` (not installed by kest): rustaceanvim
 then uses it for tests on its own. It reports every test separately. With plain
 `cargo test`, neotest sometimes shows a passed test as skipped.
 

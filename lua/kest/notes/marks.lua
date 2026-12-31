@@ -1,13 +1,13 @@
 -- Turns the blocks and inline spans of a note into extmarks. It is pure: it only
 -- returns what to draw, so that the caller owns the buffer. Columns are 0-based
 -- bytes and every end is exclusive.
-local inline = require("rustim.notes.inline")
-local parse = require("rustim.notes.parse")
+local inline = require("kest.notes.inline")
+local parse = require("kest.notes.parse")
 
 local M = {}
 
-local LINK, TAG, MARK = "RustimNotesLink", "RustimNotesTag", "RustimNotesMark"
-local TASK, RULE, QUOTE = "RustimNotesTask", "RustimNotesRule", "RustimNotesQuote"
+local LINK, TAG, MARK = "KestNotesLink", "KestNotesTag", "KestNotesMark"
+local TASK, RULE, QUOTE = "KestNotesTask", "KestNotesRule", "KestNotesQuote"
 
 -- Without a Nerd Font an icon would show as a replacement box.
 local EMBED_ICON, EMBED_TEXT = "\u{f0214} ", "embed: "
@@ -110,7 +110,7 @@ local function heading_marks(out, row, line, l, limit)
   local stop = closing or limit
   local start = math.min((line:find("[^ \t]", from + 1) or #line + 1) - 1, stop)
   conceal(out, row, l.text_col, start)
-  paint(out, row, start, stop, "RustimNotesH" .. l.level)
+  paint(out, row, start, stop, "KestNotesH" .. l.level)
   if closing then
     conceal(out, row, closing, limit)
   end
@@ -150,7 +150,7 @@ local function callout_marks(out, row, line, l, limit, opts)
   if fold then
     label = label .. " " .. (opts.nerd and FOLD_ICONS[fold] or fold)
   end
-  virtual(out, row, l.text_col, label, "RustimNotesCallout" .. name, "inline")
+  virtual(out, row, l.text_col, label, "KestNotesCallout" .. name, "inline")
   conceal(out, row, l.text_col, e)
   return e
 end

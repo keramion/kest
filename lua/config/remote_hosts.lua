@@ -1,11 +1,11 @@
--- Saved remote SSH connections for rustim.
+-- Saved remote SSH connections for kest.
 --
 -- Remembers validated `[user@]host[:port]` connections (plus last visited
 -- remote path/directory) across sessions in `stdpath("state")/remote_hosts.json`
 -- with strict mode 0600 and atomic O_EXCL + rename writes.
 --
 -- Profiles (inspired by Tabby's saved SSH connections): an entry may also carry
---   name          short alias; `rustim-ssh://<name>/path` and `:RemoteBrowse <name>` use it
+--   name          short alias; `kest-ssh://<name>/path` and `:RemoteBrowse <name>` use it
 --   identity_file private key for `-i` (plus `IdentitiesOnly=yes`)
 --   jump          ProxyJump chain `[user@]host[:port][,...]`
 --   auth          "auto" (default) | "key" (never ask for a password) | "password"
@@ -246,7 +246,7 @@ local function save()
   if ok then
     cache_stamp = file_stamp(M.db_path())
   else
-    vim.notify("rustim remote_hosts: " .. tostring(err), vim.log.levels.WARN)
+    vim.notify("kest remote_hosts: " .. tostring(err), vim.log.levels.WARN)
   end
   return ok, err
 end
@@ -388,7 +388,7 @@ function M.record(spec, opts)
     last_dir = opts.is_dir and raw_path or remote_dir_of(raw_path)
   end
 
-  -- An alias (`rustim-ssh://<name>/...`) updates its profile, never a new entry.
+  -- An alias (`kest-ssh://<name>/...`) updates its profile, never a new entry.
   local prof = M.profile_for(spec)
   if prof and spec.host == prof.name and spec.user == nil and spec.port == nil then
     spec = vim.tbl_extend("force", {}, spec, { user = prof.user, host = prof.host, port = prof.port })

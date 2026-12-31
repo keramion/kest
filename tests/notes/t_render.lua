@@ -1,6 +1,6 @@
 local T = require("helpers")
-local flavor = require("rustim.notes.flavor")
-local render = require("rustim.notes.render")
+local flavor = require("kest.notes.flavor")
+local render = require("kest.notes.render")
 
 local api = vim.api
 local obsidian = flavor.get("obsidian")
@@ -45,7 +45,7 @@ local function rows(first, last)
 end
 
 local function extmarks(buf)
-  local ns = api.nvim_get_namespaces()["rustim.notes.render"]
+  local ns = api.nvim_get_namespaces()["kest.notes.render"]
   return api.nvim_buf_get_extmarks(buf, ns, 0, -1, {})
 end
 
@@ -202,7 +202,7 @@ local function on_screen(lines, fn)
         vim.opt.rtp:prepend(root)
         vim.g.have_nerd_font = false
         vim.api.nvim_buf_set_lines(0, 0, -1, false, lines)
-        require("rustim.notes.render").attach(0, require("rustim.notes.flavor").get("obsidian"))
+        require("kest.notes.render").attach(0, require("kest.notes.flavor").get("obsidian"))
       ]],
       root,
       lines
@@ -241,7 +241,7 @@ T.test("screen follows edits and toggle leaves no extmarks", function()
     T.eq(screen(2, 2), { "```", "**c**" }, "a new fence must change later rows")
     lua([[vim.api.nvim_buf_set_lines(0, 1, 2, false, { "**b**" })]])
     T.eq(screen(2, 2), { "b", "c" })
-    lua([[require("rustim.notes.render").toggle(0)]])
+    lua([[require("kest.notes.render").toggle(0)]])
     T.eq(screen(2, 2), { "**b**", "**c**" })
     T.eq(lua([[return #vim.api.nvim_buf_get_extmarks(0, -1, 0, -1, {})]]), 0)
   end)
@@ -282,13 +282,13 @@ end)
 T.test("highlight groups are defaults and survive a colorscheme change", function()
   local note = buffer(BOLD)
   render.attach(note, obsidian)
-  api.nvim_set_hl(0, "RustimNotesTag", { link = "Error" })
+  api.nvim_set_hl(0, "KestNotesTag", { link = "Error" })
   api.nvim_exec_autocmds("ColorScheme", {})
-  T.eq(api.nvim_get_hl(0, { name = "RustimNotesTag" }).link, "Error")
+  T.eq(api.nvim_get_hl(0, { name = "KestNotesTag" }).link, "Error")
   vim.cmd("highlight clear")
   api.nvim_exec_autocmds("ColorScheme", {})
   for _, name in ipairs({ "Link", "Tag", "Mark", "Task", "Rule", "Quote", "H1", "H6", "CalloutNote", "CalloutCaution" }) do
-    assert(api.nvim_get_hl(0, { name = "RustimNotes" .. name }).link, name)
+    assert(api.nvim_get_hl(0, { name = "KestNotes" .. name }).link, name)
   end
   wipe(note)
 end)
@@ -333,8 +333,8 @@ T.test("detach restores each window's own earlier conceallevel", function()
   assert(ok, err)
 end)
 
-local parse = require("rustim.notes.parse")
-local marks = require("rustim.notes.marks")
+local parse = require("kest.notes.parse")
+local marks = require("kest.notes.marks")
 
 -- Counts the parses from scratch made while `fn` runs.
 local function full_parses(fn)
@@ -462,7 +462,7 @@ T.test("redraw inside a 5000-row table stays under 10 ms", function()
 end)
 
 T.test("redraw with a 16 KiB or 64 KiB paragraph stays under 10 ms after first draw", function()
-  local inline = require("rustim.notes.inline")
+  local inline = require("kest.notes.inline")
   local chunk = "word **bold** `code` [[note]] #tag [link](https://example.com) "
   for _, kb in ipairs({ 16, 64 }) do
     local para = chunk:rep(math.floor((kb * 1024) / #chunk))

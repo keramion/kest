@@ -1,8 +1,8 @@
 -- The only block-level Markdown syntax of the notes plugin. Columns are 0-based
 -- bytes.
-local flavor = require("rustim.notes.flavor")
-local inline = require("rustim.notes.inline")
-local text = require("rustim.notes.text")
+local flavor = require("kest.notes.flavor")
+local inline = require("kest.notes.inline")
+local text = require("kest.notes.text")
 
 local M = {}
 

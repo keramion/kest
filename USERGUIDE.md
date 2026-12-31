@@ -1,4 +1,4 @@
-# rustim User Guide
+# kest User Guide
 
 Leader key = **Space**. Press Space and wait: **which-key** pops up and lists every available mapping.
 
@@ -92,7 +92,7 @@ Leader = `Space`. Local leader = `\` (no mappings use it).
 | | `:RemoteConnect [host]` / `:RemoteDisconnect [host]` | Log in now (password, one-time code or new host key asked in Neovim's prompt) / close the shared connection. Password hosts also log in by themselves on first use; see [docs/REMOTE.md](docs/REMOTE.md) |
 | | `:RemoteHosts` / `:RemoteHostRemove` | Manage saved SSH connections (`stdpath("state")/remote_hosts.json`, mode `0600`, no passwords stored) |
 | | `:RecentFiles` | Merged local + remote recent files popup (same as `Space f o`; remote list in `stdpath("state")/remote_recent.json`, mode `0600`) |
-| Popups | `<C-/>` / `<F1>` (or `?` / `Space` in Normal mode) | Dynamic, mode-aware popup keymap menu for File Browser, Projects, Recent Files, and Remote SSH popups: lists only the live actions for the current popup & mode and executes the key you press immediately (never auto-opens while typing; disable via `vim.g.rustim_popup_keys = "off"`; skipped on `vim.ui.select` / `vim.ui.input`) |
+| Popups | `<C-/>` / `<F1>` (or `?` / `Space` in Normal mode) | Dynamic, mode-aware popup keymap menu for File Browser, Projects, Recent Files, and Remote SSH popups: lists only the live actions for the current popup & mode and executes the key you press immediately (never auto-opens while typing; disable via `vim.g.kest_popup_keys = "off"`; skipped on `vim.ui.select` / `vim.ui.input`) |
 | File & remote ops | `<A-c>` / `c`, `<A-n>` / `n`, `<A-d>` / `d` | Inside local File Browser (`Space f e`) and Remote Folder Browser (`Space R b`): New file (trailing `/` creates a folder), New folder, and safe Delete (asks with item count, removes symlinks without touching targets, refuses `..`/`/`/`~`/cwd) |
 
 LSP and Rust keys are buffer-local: they exist only once a language server is attached.
@@ -106,39 +106,39 @@ LSP and Rust keys are buffer-local: they exist only once a language server is at
 ./install.sh
 # Or from a git checkout (fetches SHA-256-pinned binaries from deps.lock, no Homebrew):
 ./install.sh --prebuilt
-# Then start rustim:
-rustim           # or `nvim`, if you installed with --as-default and have nvim on PATH
+# Then start kest:
+kest           # or `nvim`, if you installed with --as-default and have nvim on PATH
 ```
-- `rustim` is Neovim started with `NVIM_APPNAME=rustim`. Its config, plugins and
-  state live in `~/.config/rustim`, `~/.local/share/rustim` and
-  `~/.local/state/rustim`, apart from any other Neovim setup you have. When
-  installed from a release archive or with `--prebuilt`, `rustim` automatically
+- `kest` is Neovim started with `NVIM_APPNAME=kest`. Its config, plugins and
+  state live in `~/.config/kest`, `~/.local/share/kest` and
+  `~/.local/state/kest`, apart from any other Neovim setup you have. When
+  installed from a release archive or with `--prebuilt`, `kest` automatically
   uses the SHA-256-verified Neovim and `tree-sitter` CLI under
-  `~/.local/share/rustim/vendor/bin` without touching any system `nvim`.
-- Editing files on another machine over SSH: `rustim ssh <host>`, then `redit <file>`
+  `~/.local/share/kest/vendor/bin` without touching any system `nvim`.
+- Editing files on another machine over SSH: `kest ssh <host>`, then `redit <file>`
   on the remote shell. See [docs/REMOTE.md](docs/REMOTE.md).
 - Plugins are already installed and pinned by `lazy-lock.json`.
 - On first interactive start, Mason installs `codelldb`, `taplo`, `stylua` and `lua-language-server` in the background. Check progress with `:Mason`.
-- Health check: `:checkhealth rustim` (rustim version, base Neovim, trust, tools), `:checkhealth` (or `:checkhealth lazy`, `:checkhealth rustaceanvim`).
+- Health check: `:checkhealth kest` (kest version, base Neovim, trust, tools), `:checkhealth` (or `:checkhealth lazy`, `:checkhealth rustaceanvim`).
 
-### rustim and Neovim
+### kest and Neovim
 
-rustim is to Neovim what Neovim is to Vim: built on it, with its own name.
-Wherever you see the editor itself, it says rustim:
+kest is to Neovim what Neovim is to Vim: built on it, with its own name.
+Wherever you see the editor itself, it says kest:
 
 | Where | Shows |
 |-------|-------|
-| `rustim --version` / `-v` | `rustim v0.3.12`, then `Based on NVIM v0.13.0` and Neovim's build info (`-V1 -v` for more) |
-| `rustim --help` | rustim usage, `rustim ssh`, `rustim edit`, then Neovim's options (the same set) |
-| Start (no file) | rustim start screen; `:RustimIntro` opens it again |
-| Terminal title | `file [+] — rustim`; remote files as `[remote] name`, never `user@host` |
-| `:RustimVersion` | the same lines as `rustim --version`, plus platform and config path |
-| `:checkhealth rustim`, `:help rustim` | rustim's own health check and help page |
+| `kest --version` / `-v` | `kest v0.3.12`, then `Based on NVIM v0.13.0` and Neovim's build info (`-V1 -v` for more) |
+| `kest --help` | kest usage, `kest ssh`, `kest edit`, then Neovim's options (the same set) |
+| Start (no file) | kest start screen; `:KestIntro` opens it again |
+| Terminal title | `file [+] — kest`; remote files as `[remote] name`, never `user@host` |
+| `:KestVersion` | the same lines as `kest --version`, plus platform and config path |
+| `:checkhealth kest`, `:help kest` | kest's own health check and help page |
 
 Versions count commits: `v0.3.12` is release series 0.3, 12 commits after
 it started. A release archive carries its full version in its `VERSION` file. A
 git checkout's `VERSION` file holds only the series, so it shows `v0.3`;
-rustim never runs git to find out more. `scripts/version.sh` prints the full
+kest never runs git to find out more. `scripts/version.sh` prints the full
 version of a checkout (see [CONTRIBUTING](CONTRIBUTING.md#releases)). Where the name
 is about the engine, it stays Neovim, on purpose: the process is `nvim`,
 `:version` and `:intro` are Neovim's, `has('nvim')` is true, `$NVIM` is set in
@@ -146,9 +146,9 @@ is about the engine, it stays Neovim, on purpose: the process is `nvim`,
 messages (`nvim: Unknown option`, `Type :qa … to exit Nvim`) are unchanged.
 
 Settings that used to be read only from `NVIM_*` variables now also have a
-`RUSTIM_*` name, which wins when both are set: `RUSTIM_TRUSTED_ROOTS`,
-`RUSTIM_TRUECOLOR`, `RUSTIM_NERD_FONT`, `RUSTIM_CLIPBOARD`. An empty
-`RUSTIM_TRUSTED_ROOTS=` ignores `NVIM_TRUSTED_ROOTS`; the two lists are never
+`KEST_*` name, which wins when both are set: `KEST_TRUSTED_ROOTS`,
+`KEST_TRUECOLOR`, `KEST_NERD_FONT`, `KEST_CLIPBOARD`. An empty
+`KEST_TRUSTED_ROOTS=` ignores `NVIM_TRUSTED_ROOTS`; the two lists are never
 merged.
 
 ---
@@ -165,7 +165,7 @@ rust-analyzer runs a crate's `build.rs` and proc-macros, which means it executes
 
 ### Trusted locations
 1. **Static roots:** `~/dev`, `~/projects`, `~/work` (only once these folders exist).
-2. **Session-only, via env var:** `RUSTIM_TRUSTED_ROOTS=/path/a:/path/b rustim` (the old `NVIM_TRUSTED_ROOTS` still works)
+2. **Session-only, via env var:** `KEST_TRUSTED_ROOTS=/path/a:/path/b kest` (the old `NVIM_TRUSTED_ROOTS` still works)
 3. **Saved list,** managed from inside Neovim:
 
 | Command | Key | Effect |
@@ -183,7 +183,7 @@ rust-analyzer runs a crate's `build.rs` and proc-macros, which means it executes
 - `:Untrust` removes the entry and immediately detaches/stops `rust-analyzer` on buffers that are no longer trusted (and terminates active DAP sessions if cwd is untrusted).
 - The statusline (`lualine`) shows a live `TRUSTED` / `UNTRUSTED` badge and active LSP progress.
 - Symlinks are resolved. A link inside `~/dev` that points to `/tmp/evil` is **not** trusted.
-- The list is saved in `~/.local/state/rustim/trusted.json` (`.../nvim/` with `--as-default`) (mode 0600).
+- The list is saved in `~/.local/state/kest/trusted.json` (`.../nvim/` with `--as-default`) (mode 0600).
 
 > **Trusting a file trusts its crate.** rust-analyzer analyzes the whole crate, so trusting one `.rs` file runs that crate's build scripts.
 
@@ -357,7 +357,7 @@ Works in a **trusted** repository that has a `.jj` folder (jj's repo config can 
 
 Markdown files get Obsidian-like abilities, written in Lua and built in: no extra plugin, nothing to install, no `:Trust` needed (nothing from a folder of notes is ever run).
 
-**Which files belong together (the vault).** rustim walks up from the note: a folder with `.obsidian` is an **Obsidian** vault, one with `.git`, `.jj` or `.github` is read as **GitHub** Markdown. `.obsidian` always wins over the others, even when it sits further up (a `.git` folder inside an Obsidian vault does not split it). In a code repository, folders that git ignores are indexed too, up to the file limit below; otherwise a link into them would look broken. A note with neither is rendered and checked on its own; its folder is not scanned. `$HOME`, `/` and the folders above `$HOME` are never indexed. To reach one vault from anywhere, set `RUSTIM_NOTES_VAULT=~/notes` or `vim.g.rustim_notes = { vault = "~/notes" }`.
+**Which files belong together (the vault).** kest walks up from the note: a folder with `.obsidian` is an **Obsidian** vault, one with `.git`, `.jj` or `.github` is read as **GitHub** Markdown. `.obsidian` always wins over the others, even when it sits further up (a `.git` folder inside an Obsidian vault does not split it). In a code repository, folders that git ignores are indexed too, up to the file limit below; otherwise a link into them would look broken. A note with neither is rendered and checked on its own; its folder is not scanned. `$HOME`, `/` and the folders above `$HOME` are never indexed. To reach one vault from anywhere, set `KEST_NOTES_VAULT=~/notes` or `vim.g.kest_notes = { vault = "~/notes" }`.
 
 | Flavor | Reads | Links resolve |
 |---|---|---|
@@ -381,7 +381,7 @@ Markdown files get Obsidian-like abilities, written in Lua and built in: no extr
 | `Space n x` | `checkbox` | `- [ ]` and `- [x]` |
 | `Space n v` | `render` | Toggle live preview |
 | `Space n f` | `flavor [gfm\|obsidian]` | Switch how this vault is read |
-| | `refresh` | Re-read the vault (also happens when rustim regains focus) |
+| | `refresh` | Re-read the vault (also happens when kest regains focus) |
 
 In a note, `gd` follows a link, `K` previews it, `gx` opens a web or mail address after showing it in full, `Space f r` lists references and `Space f s` the headings. Typing `[[`, `#` or a link path completes. A broken link gets a hint; `Space c a` on it creates the note.
 
@@ -391,7 +391,7 @@ In a note, `gd` follows a link, `K` previews it, `gx` opens a web or mail addres
 
 **Limits.** 20,000 files per vault and 2 MiB per note; folders named `.git`, `.jj`, `.obsidian`, `.trash`, `node_modules` and `target` are skipped. The parser covers everyday Markdown, not all of CommonMark: indented code blocks count as text (a rename also rewrites links there), and emoji codes such as `:smile:` stay as typed. Files opened over SSH are only rendered: they get the rendering toggle (`Space n v`) and the guarded `gx`, no other keys. A rename across files is not one transaction: a failure is reported per file and the files already changed stay changed, so keep the vault under version control. Rewriting a note during rename replaces it via a temp file without `fsync`, preserving only permission bits (extended attributes such as macOS Finder tags, hard-link identity and creation time are dropped), and the pre-rename check narrows but cannot eliminate a concurrent external write race. Daily notes and templates use the configured vault; every other command uses the vault of the current note (a nearer `.git`/`.jj`/`.github` inside a configured vault without `.obsidian` does not split the vault). A note of several thousand lines is re-read once after a typing pause and on save, not on every key. The redraw timings in `tests/notes/bench.lua` measure cached cursor moves; table edits re-measure only the edited table. On filesystems where `realpath` preserves the caller's typed case instead of the on-disk spelling, opening a note under a different case can cause duplicate index entries or miss links during rename.
 
-**Turn it off** with `vim.g.rustim_notes = false`, set in `init.lua` above the notes setup line.
+**Turn it off** with `vim.g.kest_notes = false`, set in `init.lua` above the notes setup line.
 
 ## 10d. Other systems & terminals
 
@@ -399,10 +399,10 @@ The same config runs on Linux (WSL included) and macOS, in any terminal, over SS
 
 | Topic | Behaviour | Override |
 |---|---|---|
-| Colours | Nvim detects truecolor itself (also through tmux/SSH). Without it, every theme colour falls back to the nearest of the 256 xterm colours | `RUSTIM_TRUECOLOR=1` / `0` |
-| Icons | Auto-detected: Nerd Font glyphs only when a Nerd Font is installed locally (fontconfig on Linux/BSD, font dirs on macOS/Windows) or in terminals with built-in Nerd Font symbols (kitty, Ghostty, WezTerm). Off on the Linux console, Windows console host and macOS Terminal; kept on over SSH/WSL (client fonts are unknowable). When off, `which-key`, `mini.icons`, `lualine`, `blink.cmp` and `grug-far`/`quicker` use plain ASCII/text | `RUSTIM_NERD_FONT=1` / `0` |
+| Colours | Nvim detects truecolor itself (also through tmux/SSH). Without it, every theme colour falls back to the nearest of the 256 xterm colours | `KEST_TRUECOLOR=1` / `0` |
+| Icons | Auto-detected: Nerd Font glyphs only when a Nerd Font is installed locally (fontconfig on Linux/BSD, font dirs on macOS/Windows) or in terminals with built-in Nerd Font symbols (kitty, Ghostty, WezTerm). Off on the Linux console, Windows console host and macOS Terminal; kept on over SSH/WSL (client fonts are unknowable). When off, `which-key`, `mini.icons`, `lualine`, `blink.cmp` and `grug-far`/`quicker` use plain ASCII/text | `KEST_NERD_FONT=1` / `0` |
 | Borders | Rounded; single lines on the Linux console or a non-UTF-8 locale | — |
-| Clipboard | Local: wl-copy / xclip / pbcopy / win32yank / clip.exe. Over SSH: copy goes to *your* machine via OSC 52; `Space p` pastes the last yank | `RUSTIM_CLIPBOARD=osc52` / `system` |
+| Clipboard | Local: wl-copy / xclip / pbcopy / win32yank / clip.exe. Over SSH: copy goes to *your* machine via OSC 52; `Space p` pastes the last yank | `KEST_CLIPBOARD=osc52` / `system` |
 | Function keys | Every `F` key has a `Space` alternative (see Debugging) | — |
 | Alt keys | `Alt-j/k` also as `Space r m` / `Space r M` | — |
 | Windows (planned, untested) | PowerShell 7 as `:!` shell; `NVIM_TRUSTED_ROOTS` separated with `;`; trust paths compared case-insensitively; telescope-fzf-native built with cmake | — |
@@ -432,18 +432,18 @@ tmux: add `set -g set-clipboard on`, `set -g focus-events on` and `set -as termi
 ## 12. File layout
 
 ```
-~/.config/rustim -> ~/myprojects/rustim     (or ~/.config/nvim with --as-default)
+~/.config/kest -> ~/myprojects/kest     (or ~/.config/nvim with --as-default)
 ├── install.sh             installer (`--wizard`, `--check`, `--isolated`, `--as-default`, `--uninstall`; never overwrites)
 ├── VERSION                release series, e.g. 0.3 (release archives: full version, e.g. 0.3.12)
-├── bin/rustim             launcher: NVIM_APPNAME=rustim, --version/--help, `rustim <sub>` (e.g. `doctor`, `ssh`, `edit`)
-├── doc/rustim.txt         :help rustim
+├── bin/kest             launcher: NVIM_APPNAME=kest, --version/--help, `kest <sub>` (e.g. `doctor`, `ssh`, `edit`)
+├── doc/kest.txt         :help kest
 ├── docs/                  REMOTE.md (SSH editing), ROADMAP.md
 ├── init.lua               lazy.nvim bootstrap & setup
 ├── lazy-lock.json         pinned plugin commits (commit this!)
 └── lua/
     ├── config/
-    │   ├── identity.lua   rustim name, version, terminal title, :RustimVersion
-    │   ├── startscreen.lua  rustim start screen (:RustimIntro)
+    │   ├── identity.lua   kest name, version, terminal title, :KestVersion
+    │   ├── startscreen.lua  kest start screen (:KestIntro)
     │   ├── platform.lua   OS + terminal differences (paths, clipboard, colours, icons)
     │   ├── run_gate.lua   trust check for every cargo / debugger start
     │   ├── jj.lua         Jujutsu commands + statusline
@@ -454,8 +454,8 @@ tmux: add `set -g set-clipboard on`, `set -g focus-events on` and `set -as termi
     │   ├── rust_library.lua  rust-analyzer in dependency / std sources
     │   ├── lock_sync.lua  after an upgrade: plugins back to the shipped lazy-lock.json
     │   └── ui_select.lua  vim.ui.select via Telescope
-    ├── rustim/health.lua  :checkhealth rustim
-    ├── rustim/notes/      Markdown notes: index, links, live preview, rename
+    ├── kest/health.lua  :checkhealth kest
+    ├── kest/notes/      Markdown notes: index, links, live preview, rename
     └── plugins/           one file per area (ui, treesitter, telescope,
                            completion, lsp, mason, rust, dap, format,
                            test, multibuffer, autopairs)

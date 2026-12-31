@@ -18,12 +18,12 @@ M.roots = {
   vim.fn.expand("~/work"),
 }
 -- ":"-separated on Linux/macOS, ";"-separated on Windows (drive letters contain ":").
--- RUSTIM_TRUSTED_ROOTS wins over NVIM_TRUSTED_ROOTS (never unioned; setting
--- RUSTIM_TRUSTED_ROOTS="" explicitly clears env roots even if NVIM_TRUSTED_ROOTS is set).
+-- KEST_TRUSTED_ROOTS wins over NVIM_TRUSTED_ROOTS (never unioned; setting
+-- KEST_TRUSTED_ROOTS="" explicitly clears env roots even if NVIM_TRUSTED_ROOTS is set).
 local function env_trusted_roots()
-  -- Use uv.os_getenv so an explicit empty RUSTIM_TRUSTED_ROOTS="" (which
+  -- Use uv.os_getenv so an explicit empty KEST_TRUSTED_ROOTS="" (which
   -- vim.env maps to nil) still overrides NVIM_TRUSTED_ROOTS instead of falling through.
-  local r = vim.uv.os_getenv("RUSTIM_TRUSTED_ROOTS")
+  local r = vim.uv.os_getenv("KEST_TRUSTED_ROOTS")
   if r ~= nil then return r end
   return vim.uv.os_getenv("NVIM_TRUSTED_ROOTS")
 end
@@ -109,7 +109,7 @@ end
 ---@param path string|nil
 function M.is_trusted(path)
   if path == nil or path == "" then return false end
-  -- Virtual URI schemes (e.g., rustim-ssh://, scp://, oil://) are never local
+  -- Virtual URI schemes (e.g., kest-ssh://, scp://, oil://) are never local
   -- trusted roots, even if their path component resembles a trusted local dir.
   if path:match("^[%a][%w+.-]*://") then return false end
   path = real(path)
@@ -119,7 +119,7 @@ function M.is_trusted(path)
   for _, kind in ipairs({ "run", "state" }) do
     local base = vim.fn.stdpath(kind)
     if base and base ~= "" then
-      local mdir = real(base .. "/rustim-remote")
+      local mdir = real(base .. "/kest-remote")
       if mdir and under(path, mdir) then return false end
     end
   end

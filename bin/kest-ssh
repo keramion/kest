@@ -1,0 +1,35 @@
+#!/usr/bin/env sh
+# kest-ssh — Open an interactive SSH session inside local kest.
+#
+# Why this exists:
+#   When you SSH into a remote host that has no Neovim or Vim, launching your
+#   SSH session through `kest-ssh user@host` opens it in a local kest
+#   `:terminal` over a shared SSH ControlMaster socket and arms `KEST_NONCE`.
+#   Inside that remote shell, running `redit <file>` opens the remote file
+#   directly in your local kest instance.
+#
+# Usage:
+#   kest-ssh [user@]host[:port]
+#
+# Environment:
+#   KEST_NVIM     Override Neovim binary (default: nvim)
+#   NVIM_APPNAME    Defaults to "kest" if ~/.config/kest exists and unset.
+set -eu
+
+if [ "$#" -lt 1 ] || [ "$1" = "-h" ] || [ "$1" = "--help" ]; then
+  printf "Usage: kest-ssh [user@]host[:port]\n" >&2
+  exit 2
+fi
+
+target=$1
+case "$target" in
+  -*)
+    printf "kest-ssh: refusing host starting with '-': %s\n" "$target" >&2
+    exit 2
+    ;;
+esac
+
+export NVIM_APPNAME="${NVIM_APPNAME:-kest}"
+
+NVIM_BIN="${KEST_NVIM:-nvim}"
+KEST_SSH_TARGET="$target" exec "$NVIM_BIN" -c 'lua require("config.remote").open_shell(vim.env.KEST_SSH_TARGET)'
