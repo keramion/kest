@@ -1,4 +1,4 @@
--- Pure-Lua, zero-plugin start screen for rustim.
+-- Pure-Lua, zero-plugin start screen for kest.
 -- Shown on UIEnter only when launched interactively with no file/session/stdin.
 local M = {}
 
@@ -55,7 +55,7 @@ function M.should_open(opts)
 
   local buf = vim.api.nvim_get_current_buf()
   if vim.api.nvim_buf_get_name(buf) ~= "" then return false end
-  if vim.b[buf].rustim_remote_uri ~= nil then return false end
+  if vim.b[buf].kest_remote_uri ~= nil then return false end
   if vim.bo[buf].buftype ~= "" then return false end
   if vim.bo[buf].filetype ~= "" then return false end
   if vim.bo[buf].modified then return false end
@@ -67,11 +67,11 @@ function M.should_open(opts)
 end
 
 local BANNER = {
-  " ____  _   _ ____ _____ ___ __  __ ",
-  "|  _ \\| | | / ___|_   _|_ _|  \\/  |",
-  "| |_) | | | \\___ \\ | |  | || |\\/| |",
-  "|  _ <| |_| |___) || |  | || |  | |",
-  "|_| \\_\\\\___/|____/ |_| |___|_|  |_|",
+  " _  _______ ____ _____ ",
+  "| |/ / ____/ ___|_   _|",
+  "| ' /|  _| \\___ \\ | |  ",
+  "| . \\| |___ ___) || |  ",
+  "|_|\\_\\_____|____/ |_|  ",
 }
 
 local function build_lines(width, height)
@@ -80,7 +80,7 @@ local function build_lines(width, height)
   local content = {}
   for _, l in ipairs(BANNER) do content[#content + 1] = l end
   content[#content + 1] = ""
-  content[#content + 1] = "rustim " .. identity.version() .. "  (based on NVIM " .. identity.nvim_version() .. ")"
+  content[#content + 1] = "kest " .. identity.version() .. "  (based on NVIM " .. identity.nvim_version() .. ")"
   content[#content + 1] = rule
   content[#content + 1] = "  f   Find files          (<leader>ff)"
   content[#content + 1] = "  p   Switch project      (<leader>fp)"
@@ -88,9 +88,9 @@ local function build_lines(width, height)
   content[#content + 1] = "  r   Recent files        (<leader>fo)"
   content[#content + 1] = "  e   New empty buffer    (or i/a/o)"
   content[#content + 1] = rule
-  content[#content + 1] = "  v   :RustimVersion      version info"
-  content[#content + 1] = "  c   :checkhealth rustim health check"
-  content[#content + 1] = "  h   :help rustim        quick help"
+  content[#content + 1] = "  v   :KestVersion        version info"
+  content[#content + 1] = "  c   :checkhealth kest   health check"
+  content[#content + 1] = "  h   :help kest          quick help"
   content[#content + 1] = "  q   :q                  quit"
 
   local top_pad = math.max(1, math.floor((height - #content) / 2) - 1)
@@ -110,7 +110,7 @@ local function build_lines(width, height)
   return lines, top_pad
 end
 
---- Open the rustim start screen in the current window.
+--- Open the kest start screen in the current window.
 ---@param opts? { force?: boolean }
 ---@return integer|nil bufnr
 function M.open(opts)
@@ -126,12 +126,12 @@ function M.open(opts)
     and (vim.api.nvim_buf_get_lines(prev_buf, 0, 1, false)[1] or "") == ""
 
   local buf = vim.api.nvim_create_buf(false, true)
-  vim.b[buf].rustim_startscreen = true
+  vim.b[buf].kest_startscreen = true
   vim.bo[buf].buftype = "nofile"
   vim.bo[buf].bufhidden = "wipe"
   vim.bo[buf].swapfile = false
   vim.bo[buf].buflisted = false
-  vim.bo[buf].filetype = "rustim_start"
+  vim.bo[buf].filetype = "kest_start"
 
   local width = vim.api.nvim_win_get_width(win)
   local height = vim.api.nvim_win_get_height(win)
@@ -140,7 +140,7 @@ function M.open(opts)
   vim.bo[buf].modifiable = false
 
   -- Highlight banner and version line subtly using theme groups.
-  local ns = vim.api.nvim_create_namespace("rustim_startscreen")
+  local ns = vim.api.nvim_create_namespace("kest_startscreen")
   for i = 0, #BANNER - 1 do
     vim.api.nvim_buf_set_extmark(buf, ns, top_pad + i, 0, {
       end_row = top_pad + i,
@@ -231,16 +231,16 @@ function M.open(opts)
       vim.notify("Telescope not loaded", vim.log.levels.WARN)
     end
   end, "Recent files")
-  map("v", "<cmd>RustimVersion<CR>", "Rustim version")
-  map("c", "<cmd>checkhealth rustim<CR>", "Rustim health check")
-  map("h", "<cmd>help rustim<CR>", "Rustim help")
+  map("v", "<cmd>KestVersion<CR>", "Kest version")
+  map("c", "<cmd>checkhealth kest<CR>", "Kest health check")
+  map("h", "<cmd>help kest<CR>", "Kest help")
   map("q", "<cmd>q<CR>", "Quit")
 
   return buf
 end
 
 function M.setup()
-  local aug = vim.api.nvim_create_augroup("rustim_startscreen", { clear = true })
+  local aug = vim.api.nvim_create_augroup("kest_startscreen", { clear = true })
   vim.api.nvim_create_autocmd("StdinReadPre", {
     group = aug,
     callback = function() read_stdin = true end,

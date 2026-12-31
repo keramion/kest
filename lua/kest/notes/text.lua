@@ -1,4 +1,4 @@
--- The single way file content becomes lines in rustim notes.
+-- The single way file content becomes lines in kest notes.
 local M = {}
 
 local uv = vim.uv

@@ -1,4 +1,4 @@
--- Date formatting and template placeholder expansion for rustim notes.
+-- Date formatting and template placeholder expansion for kest notes.
 local M = {}
 
 -- Fixed English names avoid locale-dependent output from os.date("%B") / os.date("%a").

@@ -1,6 +1,6 @@
 -- Pure link resolution over the in-memory vault index.
-local inline = require("rustim.notes.inline")
-local text = require("rustim.notes.text")
+local inline = require("kest.notes.inline")
+local text = require("kest.notes.text")
 
 local M = {}
 

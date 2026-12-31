@@ -20,7 +20,7 @@ local scheduled = {}
 local prev_line_len = {}
 
 local function notes(name)
-  return require("rustim.notes." .. name)
+  return require("kest.notes." .. name)
 end
 
 local function notify(msg, level)
@@ -29,7 +29,7 @@ end
 
 -- The hints of open notes depend on the index, which the server cannot watch.
 local function index_changed()
-  if package.loaded["rustim.notes.lsp"] then
+  if package.loaded["kest.notes.lsp"] then
     notes("lsp").republish()
   end
 end
@@ -249,10 +249,10 @@ local function guard_hover(win)
     return
   end
   local buf = api.nvim_win_get_buf(win)
-  if vim.b[buf].rustim_notes_hover_guarded then
+  if vim.b[buf].kest_notes_hover_guarded then
     return
   end
-  vim.b[buf].rustim_notes_hover_guarded = true
+  vim.b[buf].kest_notes_hover_guarded = true
   map_gx(buf)
 end
 
@@ -285,7 +285,7 @@ end
 local function with_index(fn)
   local entry, ctx = current()
   if not entry then
-    return notify("no vault here: open a note or set RUSTIM_NOTES_VAULT")
+    return notify("no vault here: open a note or set KEST_NOTES_VAULT")
   end
   when_ready(entry, function()
     fn(ctx)
@@ -438,7 +438,7 @@ function M.attach(buf)
   if not api.nvim_buf_is_valid(buf) or vim.bo[buf].filetype ~= "markdown" then
     return
   end
-  local remote = vim.b[buf].rustim_remote_uri ~= nil or api.nvim_buf_get_name(buf):find("^rustim%-ssh://") ~= nil
+  local remote = vim.b[buf].kest_remote_uri ~= nil or api.nvim_buf_get_name(buf):find("^kest%-ssh://") ~= nil
   -- Popups such as hover windows are Markdown too, but no notes.
   if vim.bo[buf].buftype ~= "" and not remote then
     for _, win in ipairs(api.nvim_list_wins()) do
@@ -467,7 +467,7 @@ function M.attach(buf)
       reindex(buf)
     end
     notes("lsp").start(buf, state.ix, state.root)
-  elseif package.loaded["rustim.notes.lsp"] then
+  elseif package.loaded["kest.notes.lsp"] then
     notes("lsp").detach(buf)
   end
   map_keys(remote and REMOTE_KEYS or BUFFER_KEYS, buf)
@@ -490,12 +490,12 @@ local function complete_command(lead, line)
 end
 
 --- Register the hooks, the `:Notes` command and the keys, unless
---- `vim.g.rustim_notes` is false.
+--- `vim.g.kest_notes` is false.
 function M.setup()
-  if vim.g.rustim_notes == false then
+  if vim.g.kest_notes == false then
     return
   end
-  local group = api.nvim_create_augroup("rustim.notes", { clear = true })
+  local group = api.nvim_create_augroup("kest.notes", { clear = true })
   local function on(events, pattern, fn)
     api.nvim_create_autocmd(events, {
       group = group,
@@ -587,13 +587,13 @@ function M.setup()
     end
   end)
   on("BufUnload", nil, function(buf)
-    if package.loaded["rustim.notes.lsp"] then
+    if package.loaded["kest.notes.lsp"] then
       notes("lsp").forget(buf)
     end
     forget_unsaved(buf)
   end)
   on("BufWipeout", nil, function(buf)
-    if package.loaded["rustim.notes.lsp"] then
+    if package.loaded["kest.notes.lsp"] then
       notes("lsp").forget(buf)
     end
     buffers[buf], scheduled[buf], prev_line_len[buf] = nil, nil, nil

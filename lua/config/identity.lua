@@ -1,11 +1,11 @@
--- rustim identity: version (from the shared VERSION file), terminal title,
--- and :RustimVersion / :RustimIntro user commands.
+-- kest identity: version (from the shared VERSION file), terminal title,
+-- and :KestVersion / :KestIntro user commands.
 -- Pure Lua (no plugins), so it works before lazy.nvim loads and in headless tests.
 local M = {}
 
 local platform = require("config.platform")
 
---- Resolve the rustim config/repo root containing VERSION.
+--- Resolve the kest config/repo root containing VERSION.
 ---@return string
 function M.config_root()
   local src = debug.getinfo(1, "S").source
@@ -16,7 +16,7 @@ function M.config_root()
   return vim.fn.stdpath("config")
 end
 
---- Read rustim's version from the shared VERSION file (same format as bin/rustim).
+--- Read kest's version from the shared VERSION file (same format as bin/kest).
 --- Never invokes git (security model: repo git config can run code).
 ---@param root? string override root directory (for tests)
 ---@return string
@@ -50,12 +50,12 @@ function M.nvim_version()
   return s
 end
 
---- Lines shown by :RustimVersion (mirrors `rustim --version` header).
+--- Lines shown by :KestVersion (mirrors `kest --version` header).
 ---@return string[]
 function M.version_lines()
   local os_name = platform.is_mac and "macOS" or (platform.is_win and "Windows" or "Linux")
   local lines = {
-    "rustim " .. M.version(),
+    "kest " .. M.version(),
     "Based on NVIM " .. M.nvim_version(),
   }
   if type(jit) == "table" and jit.version then
@@ -72,51 +72,51 @@ end
 ---@return string
 function M.title(bufnr)
   bufnr = bufnr or 0
-  if not vim.api.nvim_buf_is_valid(bufnr) then return "rustim" end
-  if vim.b[bufnr].rustim_startscreen or vim.bo[bufnr].filetype == "rustim_start" then
-    return "rustim"
+  if not vim.api.nvim_buf_is_valid(bufnr) then return "kest" end
+  if vim.b[bufnr].kest_startscreen or vim.bo[bufnr].filetype == "kest_start" then
+    return "kest"
   end
   local name = vim.api.nvim_buf_get_name(bufnr)
-  if name == "" then return "rustim" end
+  if name == "" then return "kest" end
 
   local sep = platform.border() == "single" and " - " or " — "
   local mod = vim.bo[bufnr].modified and " [+]" or ""
 
   -- Terminal buffers (`term://cwd//pid:cmd`): never expose command args or SSH user@host.
   if vim.bo[bufnr].buftype == "terminal" or name:match("^term://") ~= nil then
-    local label = vim.b[bufnr].rustim_remote_shell and "[remote] shell" or "terminal"
-    return label .. sep .. "rustim"
+    local label = vim.b[bufnr].kest_remote_shell and "[remote] shell" or "terminal"
+    return label .. sep .. "kest"
   end
 
-  -- Remote buffers (rustim-ssh://, scp://, or mirror buffer with rustim_remote_uri):
+  -- Remote buffers (kest-ssh://, scp://, or mirror buffer with kest_remote_uri):
   -- show `[remote] <basename>` only, never user@host or remote path.
-  local is_remote = vim.b[bufnr].rustim_remote_uri ~= nil
-    or name:match("^rustim%-ssh://") ~= nil
+  local is_remote = vim.b[bufnr].kest_remote_uri ~= nil
+    or name:match("^kest%-ssh://") ~= nil
     or name:match("^scp://") ~= nil
   if is_remote then
-    local src = type(vim.b[bufnr].rustim_remote_uri) == "string" and vim.b[bufnr].rustim_remote_uri or name
+    local src = type(vim.b[bufnr].kest_remote_uri) == "string" and vim.b[bufnr].kest_remote_uri or name
     local base = src:gsub("/+$", ""):match("([^/]+)$") or "file"
-    return "[remote] " .. base .. mod .. sep .. "rustim"
+    return "[remote] " .. base .. mod .. sep .. "kest"
   end
 
   local base = vim.fn.fnamemodify(name, ":t")
-  if base == "" then return "rustim" end
-  return base .. mod .. sep .. "rustim"
+  if base == "" then return "kest" end
+  return base .. mod .. sep .. "kest"
 end
 
 function M.setup()
-  vim.api.nvim_create_user_command("RustimVersion", function()
+  vim.api.nvim_create_user_command("KestVersion", function()
     local chunks = {}
     local lines = M.version_lines()
     for i, line in ipairs(lines) do
       chunks[#chunks + 1] = { line .. (i < #lines and "\n" or ""), i == 1 and "Title" or "Normal" }
     end
     vim.api.nvim_echo(chunks, true, {})
-  end, { desc = "Show rustim and base Neovim version" })
+  end, { desc = "Show kest and base Neovim version" })
 
-  vim.api.nvim_create_user_command("RustimIntro", function()
+  vim.api.nvim_create_user_command("KestIntro", function()
     require("config.startscreen").open({ force = true })
-  end, { desc = "Open the rustim start screen" })
+  end, { desc = "Open the kest start screen" })
 end
 
 return M

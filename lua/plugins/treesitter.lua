@@ -13,7 +13,7 @@ return {
         require("nvim-treesitter").install(parsers)
       else
         vim.notify_once(
-          "rustim: skipping treesitter parser install (need tree-sitter CLI and a C compiler; on macOS run `xcode-select --install`)",
+          "kest: skipping treesitter parser install (need tree-sitter CLI and a C compiler; on macOS run `xcode-select --install`)",
           vim.log.levels.WARN
         )
       end
